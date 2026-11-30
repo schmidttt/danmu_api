@@ -1015,22 +1015,23 @@ test('source registry preserves topology and enforces capability boundaries', as
   });
 
 test('upstream source compatibility fixes preserve the fork runtime', async () => {
-    assert.equal(Globals.VERSION, '1.22.0');
+    assert.equal(Globals.VERSION, '1.22.1');
 
     let maiduiduiRequestUrl;
     const maiduiduiResults = await withMockFetch(async (url) => {
       maiduiduiRequestUrl = String(url);
       return mockJsonResponse({
-        data: [{
-          vodList: [
+        msgType: 0,
+        data: { searchResultList: [{
+          resultData: [
             { name: '兼容性测试剧', uuid: 'series-1', vodType: 0, downImage: 'https://example.com/series.jpg' },
             { name: '应过滤花絮', uuid: 'clip-1', vodType: 3 }
           ]
-        }]
+        }] }
       }, maiduiduiRequestUrl);
     }, () => maiduiduiSource.search('兼容性测试剧'));
 
-    assert.match(maiduiduiRequestUrl, /\/searchApi\/search\/getAllSearchResult\.action$/);
+    assert.match(maiduiduiRequestUrl, /\/oweApi\/search\/searchAllResultNew$/);
     assert.deepEqual(maiduiduiResults, [{
       name: '兼容性测试剧',
       type: '剧集',
@@ -1482,16 +1483,16 @@ test('Hongguo keeps complete app details and uses a bounded web fallback', async
     }];
     const searchHtml = `<script>window.__DATA__={"searchList":${JSON.stringify(searchItems)},"tail":"[]"}</script>`;
     const detailData = {
-      vid_list: ['vid-1', 'vid-2'],
+      vid_list: ['7000000000000000001', '7000000000000000002'],
       create_time: 1767225600,
       series_cover: { url_list: ['https://example.com/detail.jpg'] }
     };
     const detailHtml = `<script>window.__DATA__={"seriesDetail":${JSON.stringify(detailData)},"tail":"{}"}</script>`;
     assert.equal(parseWebSearchResults(searchHtml)[0].video_data.series_id, 'series-1');
-    assert.deepEqual(parseWebSeriesDetail(detailHtml).vid_list, ['vid-1', 'vid-2']);
+    assert.deepEqual(parseWebSeriesDetail(detailHtml).vid_list, ['7000000000000000001', '7000000000000000002']);
     assert.deepEqual(
-      parseHongguoPlayerUrl('hongguo:v1:series-1:vid-2:88'),
-      { seriesId: 'series-1', vid: 'vid-2' }
+      parseHongguoPlayerUrl('hongguo:v1:series-1:7000000000000000002:88'),
+      { seriesId: 'series-1', vid: '7000000000000000002' }
     );
 
     const responseSource = new HongguoSource();
@@ -1536,14 +1537,17 @@ test('Hongguo keeps complete app details and uses a bounded web fallback', async
           video_data: {
             create_time: 1767225600,
             video_list: [
-              { vid_index: 1, vid: 'vid-1', duration: 95, episode_title: '第一集' },
-              { vid_index: 2, vid: 'vid-2', duration: 88, episode_title: '第二集' }
+              { vid_index: 1, vid: '7000000000000000001', duration: 95, episode_title: '第一集' },
+              { vid_index: 2, vid: '7000000000000000002', duration: 88, episode_title: '第二集' }
             ]
           }
         }
       }
     });
-    const apiDetails = await apiSource.getEpisodes('series-1');
+    const apiDetails = await withMockFetch(
+      url => Promise.resolve(mockHtmlResponse(detailHtml, url)),
+      () => apiSource.getEpisodes('series-1')
+    );
     assert.deepEqual(apiDetails.episodes.map(item => item.duration), [95, 88]);
 
     const fallbackSource = new HongguoSource();
@@ -1552,13 +1556,13 @@ test('Hongguo keeps complete app details and uses a bounded web fallback', async
       url => Promise.resolve(mockHtmlResponse(detailHtml, url)),
       () => fallbackSource.getEpisodes('series-1')
     );
-    assert.deepEqual(fallbackDetails.episodes.map(item => item.vid), ['vid-1', 'vid-2']);
+    assert.deepEqual(fallbackDetails.episodes.map(item => item.vid), ['7000000000000000001', '7000000000000000002']);
 
     const richDetailData = {
       ...detailData,
       vid_list: [
-        { vid: 'vid-1', episode_title: '第一集', duration: 42 },
-        { video_id: 'vid-2', title: '第二集', video_duration: 45 }
+        { vid: '7000000000000000001', episode_title: '第一集', duration: 42 },
+        { video_id: '7000000000000000002', title: '第二集', video_duration: 45 }
       ]
     };
     const richDetailHtml = `<script>window.__DATA__={"seriesDetail":${JSON.stringify(richDetailData)},"tail":"{}"}</script>`;
@@ -1580,15 +1584,15 @@ test('Hongguo keeps complete app details and uses a bounded web fallback', async
         hasMore: windowCalls < 2
       };
     };
-    const unknownDurationComments = await fallbackSource.getDanmuForEpisode({ seriesId: 'series-1', vid: 'vid-1', duration: 0 });
+    const unknownDurationComments = await fallbackSource.getDanmuForEpisode({ seriesId: 'series-1', vid: '7000000000000000001', duration: 0 });
     assert.equal(windowCalls, 2);
     assert.equal(unknownDurationComments.length, 2);
 
     const mergeSource = new HongguoSource();
     mergeSource.getEpisodes = async () => ({
       episodes: [
-        { vid: 'vid-1', duration: 0 },
-        { vid: 'vid-2', duration: 0 }
+        { vid: '7000000000000000001', duration: 0 },
+        { vid: '7000000000000000002', duration: 0 }
       ]
     });
     mergeSource.fetchDanmuForEpisode = async info => ({
