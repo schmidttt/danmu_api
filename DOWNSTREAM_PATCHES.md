@@ -135,3 +135,11 @@ Reviewed the complete upstream range `619612b..e78bfe4` (8 functional commits, 2
 
 - MATCH-001, AUTH-001, CACHE-001, SOURCE-001 and SEARCH-001: adapted. Adopt per-title source preferences, episode catalogs and request details within the existing bounded pipelines, authorization and cache protection. Keep original counts in stored searches and favorites. Mask trace display keys while retaining actual cache keys for lookup and writes.
 - PERF-001, COLOR-001, HONGGUO-001 and LOCAL-001: retained. Preserve deadlines, cancellation, native colors, bounded time-point deduplication, collection counts and optional cloud storage guards.
+
+## v1.22.1 integration review
+
+Reviewed `e78bfe4..188fbbb` (21 changes, four merge commits, 78 changed paths). See [UPSTREAM_REVIEW_v1.22.1.md](UPSTREAM_REVIEW_v1.22.1.md).
+
+- MATCH-001, CACHE-001 and SEARCH-001 adopt year and season identities, with bounded search, complete-result writes, legacy favorites and original episode counts preserved.
+- HONGGUO-001 and LOCAL-001 adopt merged episode metadata and distinct local resource identities. Keep the web timeout, duration inference, incomplete-cache protection and optional storage guards.
+- AUTH-001, SOURCE-001, PERF-001 and COLOR-001 retain existing safeguards. Adopt the Forward transport split and Rex tests with the existing server HTTP cancellation path.
