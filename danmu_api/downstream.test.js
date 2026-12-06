@@ -973,7 +973,7 @@ test('source registry preserves topology and enforces capability boundaries', as
 
     const metas = getAllSourceMetas();
     const keys = metas.map(meta => meta.key);
-    assert.equal(keys.length, 24);
+    assert.equal(keys.length, 26);
     assert.equal(new Set(keys).size, keys.length);
     assert.deepEqual(
       metas.filter(meta => meta.canSearch && meta.canHandle).map(meta => meta.key).sort(),
@@ -985,7 +985,7 @@ test('source registry preserves topology and enforces capability boundaries', as
     );
     assert.deepEqual(
       metas.filter(meta => meta.canDirect).map(meta => meta.key).sort(),
-      ['animeko', 'bahamut', 'custom', 'dandan', 'hanjutv', 'hongguo', 'local', 'renren'].sort()
+      ['5dm', 'animeko', 'bahamut', 'custom', 'dandan', 'hanjutv', 'hongguo', 'lanerc', 'local', 'renren'].sort()
     );
 
     const douban = getSourceByKey('douban');
