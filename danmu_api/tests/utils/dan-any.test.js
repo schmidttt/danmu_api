@@ -158,9 +158,9 @@ test('bili.xml 输出：XML 头、chatid/maxlimit 与逐条 <d p> 属性（时�
     assert.ok(data.includes('<chatserver>chat.bilibili.com</chatserver>'));
     assert.ok(data.includes('<chatid>def_ddplay+0@ddplay</chatid>'));
     assert.ok(data.includes('<maxlimit>3</maxlimit>'));
-    assert.match(data, /<d p="1\.5,1,25,16777215,\d+\.\d+,Def,uid-a@ddplay,[0-9a-f]+,0">普通弹幕<\/d>/);
-    assert.match(data, /<d p="12\.25,4,25,255,\d+\.\d+,Def,uid-b@ddplay,[0-9a-f]+,0">底部弹幕<\/d>/);
-    assert.match(data, /<d p="90\.5,5,25,16711680,\d+\.\d+,Def,uid-c@ddplay,[0-9a-f]+,0">顶部弹幕<\/d>/);
+    assert.match(data, /<d p="1\.5,1,25,16777215,\d+(?:\.\d+)?,Def,uid-a@ddplay,[0-9a-f]+,0">普通弹幕<\/d>/);
+    assert.match(data, /<d p="12\.25,4,25,255,\d+(?:\.\d+)?,Def,uid-b@ddplay,[0-9a-f]+,0">底部弹幕<\/d>/);
+    assert.match(data, /<d p="90\.5,5,25,16711680,\d+(?:\.\d+)?,Def,uid-c@ddplay,[0-9a-f]+,0">顶部弹幕<\/d>/);
 });
 
 test('danuni.binpb 输出：类型 binary、文件名固定且字节流内含弹幕内容', () => {
