@@ -151,3 +151,5 @@ Reviewed `188fbbb..bf5e8d1` (20 commits, 47 upstream paths). See [UPSTREAM_REVIE
 - MATCH-001, CACHE-001 and SEARCH-001 adopt absolute episode recovery and offset-aware comment caching. Preserve source budgets, complete-result writes, season-scoped favorites and credential masking.
 - SOURCE-001 and PERF-001 integrate Lanerc and 5dm with the lazy registry and HTTP probe accounting with cancellation. Source defaults stay unchanged.
 - AUTH-001, COLOR-001, HONGGUO-001 and LOCAL-001 retain existing safeguards. Adopt background AI verification and ASS output, including the dependency lock for CI.
+
+- Same-version follow-up `c1c8f4d` adopts S00 matching, Emby filenames and local specials. Keep year-scoped AI candidate checks and bounded fallback logs, and preserve zero in per-title season preferences.
