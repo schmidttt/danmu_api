@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Globals } from '../../configs/globals.js';
+import { Envs } from '../../configs/envs.js';
 import { getInitializedSourceKeys, getLogNameByKey, getSourceLabel, getSourceMetaByKey, initSources } from '../../sources/registry.js';
 
 function initRegistry() {
@@ -52,4 +53,14 @@ test('新增展示元数据不扩大来源能力或改变搜索参数', () => {
   assert.equal(vod.extraSearchArgs, true);
   assert.deepEqual(vod.buildSearchArgs('剧名', 'anime-id', 'source-id'), ['剧名', 'anime-id', 'source-id']);
   assert.equal(Object.isFrozen(vod), true);
+});
+
+test('lanerc 已注册且默认不加入源排序', () => {
+  initRegistry();
+  assert.equal(getSourceMetaByKey('lanerc')?.displayName, 'Lanerc');
+  assert.equal(getSourceMetaByKey('lanerc')?.aggregator, false);
+  assert.ok(Envs.ALLOWED_PLATFORMS.includes('lanerc'));
+  assert.ok(Envs.ALLOWED_SOURCES.includes('lanerc'));
+  assert.ok(Envs.MERGE_ALLOWED_SOURCES.includes('lanerc'));
+  assert.ok(!Globals.envs.sourceOrderArr.includes('lanerc'));
 });

@@ -1,6 +1,6 @@
 import { globals } from '../configs/globals.js';
 import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext } from '../utils/http-util.js';
-import { log } from '../utils/log-util.js'
+import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
 import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
@@ -8,7 +8,8 @@ import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-u
 import {
     setCommentCache, addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
     getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
-    updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError
+    updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError,
+    createRecoveryMatchCache
 } from "../utils/cache-util.js";
 import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey } from "../utils/favorite-util.js";
 import { formatDanmuResponse, convertToDanmakuJson } from "../utils/danmu-util.js";
@@ -19,7 +20,7 @@ import {
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
   extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle
 } from "../utils/common-util.js";
-import { getTMDBChineseTitle, getTmdbSeasonBoundaries } from "../utils/tmdb-util.js";
+import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
 import { getHanjutvSourceLabel } from "../utils/hanjutv-util.js";
 import AIClient from '../utils/ai-util.js';
@@ -28,6 +29,7 @@ import { isHongguoPlayerUrl, isHongguoSeriesId } from "../sources/hongguo.js";
 import { Anime, AnimeMatch, Episodes, Bangumi } from "../models/dandan-model.js";
 import { runWithRequestBudget, throwIfRequestCancelled } from '../utils/request-budget-util.js';
 import { createPhaseTimer, describeConfigValue, maskCredentialParams, markStepActive, peekConfigEffects, traceStep, recordConfigEffect } from "../utils/pipeline-trace.js";
+import { searchBangumiData, getBangumiDataGeneration } from '../utils/bangumi-data-util.js';
 
 // =====================
 // 兼容弹弹play接口
@@ -67,11 +69,14 @@ const maiduiduiSource = createLazySourceAlias('maiduidui');
 const aiyifanSource = createLazySourceAlias('aiyifan');
 const hongguoSource = createLazySourceAlias('hongguo');
 const animekoSource = createLazySourceAlias('animeko');
+const lanercSource = createLazySourceAlias('lanerc');
+const fiveDmSource = createLazySourceAlias('5dm');
 const otherSource = createLazySourceAlias('other');
 const localSource = createLazySourceAlias('local');
 
 // 用于聚合请求的去重Map
 const PENDING_DANMAKU_REQUESTS = new Map();
+const recoveryMatchCache = createRecoveryMatchCache();
 
 // 统计源返回的原始候选数量，兼容数组与 VOD 多服务器返回结构
 function countRawCandidates(searchResult) {
@@ -83,11 +88,14 @@ function countRawCandidates(searchResult) {
   return total;
 }
 
-function resolveCommentCacheKey(url) {
+export function resolveCommentCacheKey(url, offsetSignature = '') {
   const value = String(url || "");
-  if (!globals.hongguoMergeAllEpisodes) return url;
-  const containsHongguo = value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value);
-  return containsHongguo ? `${value}::hongguo-all-episodes` : url;
+  const baseKey = globals.hongguoMergeAllEpisodes
+    && (value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value))
+    ? `${value}::hongguo-all-episodes`
+    : url;
+  const signature = String(offsetSignature || '');
+  return signature ? JSON.stringify([baseKey, 'DANMU_OFFSET', signature]) : baseKey;
 }
 
 function normalizeDurationValue(rawValue) {
@@ -169,6 +177,8 @@ async function resolveUrlDuration(url) {
       segmentResult = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(targetUrl, 'maiduidui', true));
     } else if (targetUrl.includes('.yfsp.tv')) {
       segmentResult = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(targetUrl, 'aiyifan', true));
+    } else if (targetUrl.includes('5dm.dev')) {
+      segmentResult = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(targetUrl, '5dm', true));
     }
 
     return extractDurationFromSegments(segmentResult);
@@ -670,12 +680,12 @@ async function executeSearchPipelines(sourceOrder, queryTitle, querySeason, pref
 }
 
 // Extracted function for GET /api/v2/search/anime
-export async function searchAnime(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false, preference = resolveTitlePreference(url.searchParams.get('keyword'), undefined, Number(url.searchParams.get('season'))), matchCacheFallback = null) {
+export async function searchAnime(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false, preference = resolveTitlePreference(url.searchParams.get('keyword'), undefined, Number(url.searchParams.get('season'))), matchCacheFallback = null, recoveryOnly = false) {
   // 单次搜索请求内启用 HTTP 响应复用缓存: 作为各源通用的请求级复用安全网, 借助 AsyncLocalStorage 做请求级隔离
   if (httpCacheContext.getStore()) {
-    return searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback);
+    return searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback, recoveryOnly);
   }
-  return runWithHttpCache(() => searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback));
+  return runWithHttpCache(() => searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback, recoveryOnly));
 }
 
 // 从详情缓存里解析动漫的详情数据
@@ -754,7 +764,7 @@ function orderSearchResults(animes, preference, getEpisodePlatforms, platform = 
   });
 }
 
-async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback) {
+async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback, recoveryOnly = false) {
   let queryTitle = url.searchParams.get("keyword");
 
   // 搜索·缓存查询 阶段开始：本阶段内的配置读取与查询预处理统一归属到此，便于排错定位
@@ -1117,6 +1127,8 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       platform = "maiduidui";
     } else if (queryTitle.includes('.yfsp.tv')) {
       platform = "aiyifan";
+    } else if (queryTitle.includes('5dm.dev')) {
+      platform = "5dm";
     } else if (isHongguoPlayerUrl(queryTitle)) {
       platform = "hongguo";
     } else if (/(?:bgm|bangumi)\.(?:tv|lol|pro)\/ep\/|chii\.in\/ep\//.test(queryTitle)) {
@@ -1280,7 +1292,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     const isEpisodeSatisfied = checkEpisodeSatisfied(curAnimes, querySeason, queryEpisode, requestAnimeDetailsMap, targetPlatform, unsatisfiedPlatforms);
 
     // 若未包含且用户指定了季度，推导最大季并扩展至后续季以辅助跨季匹配
-    if (!isEpisodeSatisfied && querySeason !== null) {
+    if (!recoveryOnly && !isEpisodeSatisfied && querySeason !== null) {
       let maxSeason = querySeason;
       for (const source of activeSearchOrder) {
         const rawAnimes = resultData[source];
@@ -2501,7 +2513,8 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
       bestRes = {
         episode: spilloverRes.resEpisode,
         anime: spilloverRes.resAnime,
-        score: spilloverScore
+        score: spilloverScore,
+        matchOrigin: 'spillover'
       };
       candidates.push({
         title: spilloverRes.resAnime?.animeTitle || title,
@@ -2520,7 +2533,7 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
     return { resEpisode: null, resAnime: null, candidates };
   }
 
-  return { resEpisode: bestRes.episode, resAnime: bestRes.anime, candidates };
+  return { resEpisode: bestRes.episode, resAnime: bestRes.anime, candidates, matchOrigin: bestRes.matchOrigin || 'direct' };
 }
 
 export async function fallbackMatchAniAndEp(searchData, req, season, episode, year, title, resEpisode, resAnime, offsets, detailStore = null, preference = null) {
@@ -2598,6 +2611,9 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
  * @returns {{source: string, realId: string}}
  */
 export function resolveSourceAndRealId(url) {
+  if (String(url).startsWith('5dm:')) {
+    return { source: '5dm', realId: url };
+  }
   // Animeko: bgm.tv/bangumi.tv/chii.in/bangumi.lol/bangumi.pro/ep/xxx → animeko:xxx(@offset)
   const bgmMatch = url.match(/(?:bgm\.tv|bangumi\.tv|bangumi\.(?:lol|pro)|chii\.in)\/ep\/(\d+)/);
   if (bgmMatch) {
@@ -2633,6 +2649,7 @@ function detectPlatformFromUrl(url) {
   if (url.includes('.douyin.com') || url.includes('.ixigua.com')) return 'xigua';
   if (url.includes('.mddcloud.com.cn')) return 'maiduidui';
   if (url.includes('.yfsp.tv')) return 'aiyifan';
+  if (url.includes('5dm.dev')) return '5dm';
   return 'unknown';
 }
 
@@ -2760,7 +2777,7 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
   );
   if (aiMatchResult.resAnime && aiMatchResult.resEpisode) {
     // AI 直接给出结果，没有逐平台评分
-    return { resAnime: aiMatchResult.resAnime, resEpisode: aiMatchResult.resEpisode, spilloverMatched: false, platformAttempts: [] };
+    return { resAnime: aiMatchResult.resAnime, resEpisode: aiMatchResult.resEpisode, spilloverMatched: false, platformAttempts: [], matchOrigin: 'ai' };
   }
 
   const platformAttempts = [];
@@ -2776,7 +2793,7 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
       });
       if (matched.resAnime) {
         log("info", `[system] [match] Found match with platform: ${platform || 'default'}`);
-        return { ...matched, spilloverMatched: false, platformAttempts };
+        return { ...matched, spilloverMatched: false, platformAttempts, matchOrigin: matched.matchOrigin || 'direct' };
       }
     }
   }
@@ -2785,7 +2802,7 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
     directData, req, season, episode, year, title, null, null, offsets, detailStore,
     preference && { seriesData: searchData, platforms: dynamicPlatformOrder, seasonIndexes, matchesSeries: preference.matchesSeries }
   );
-  return { resAnime, resEpisode, spilloverMatched: isSpillover, platformAttempts };
+  return { resAnime, resEpisode, spilloverMatched: isSpillover, platformAttempts, matchOrigin: isSpillover ? 'spillover' : 'fallback' };
 }
 
 function stripMatchReleaseYear(title, year) {
@@ -3020,7 +3037,13 @@ function matchSeriesPremiereYear({ animes, title, season, episode, year, dynamic
   return { resAnime: null, resEpisode: null, ...best, spilloverMatched: false, platformAttempts };
 }
 
-async function executeMatchAttempt({ req, title, preference, season, episode, year, preferredPlatform, preferAnimeId, preferSource, offsets, mapping, legacyCacheTitles, matchCacheYear }) {
+async function executeMatchAttempt(options) {
+  const recoveryData = {};
+  const result = await executeMatchAttemptBody(options, recoveryData);
+  return { ...result, recoveryData };
+}
+
+async function executeMatchAttemptBody({ req, title, preference, season, episode, year, preferredPlatform, preferAnimeId, preferSource, offsets, mapping, legacyCacheTitles, matchCacheYear }, recoveryData) {
   const dynamicPlatformOrder = createDynamicPlatformOrder(mapping?.targetPlatform, preferredPlatform, preference?.platform);
   const targetPlatform = dynamicPlatformOrder.length > 0 ? dynamicPlatformOrder[0] : null;
   const detailStore = new Map();
@@ -3029,6 +3052,7 @@ async function executeMatchAttempt({ req, title, preference, season, episode, ye
     ? { titles: legacyCacheTitles || [], year: matchCacheYear, offsets, allowAi: true, hasOffset: offsets?.[String(season)] !== undefined } : null;
   const searchRes = await searchAnime(searchUrl, preferAnimeId, preferSource, detailStore, targetPlatform, false, preference, matchCacheFallback);
   const searchData = await searchRes.json();
+  Object.assign(recoveryData, { searchData, detailStore, dynamicPlatformOrder });
   log("info", `[system] [match] searchData: ${searchData.animes}`);
   log("info", `[system] [match] Dynamic platformOrder: ${dynamicPlatformOrder}`);
   log("info", `[system] [match] Preferred platform: ${targetPlatform || 'none'}`);
@@ -3410,10 +3434,20 @@ export async function matchAnime(url, req, clientIp) {
         ? getPreferAnimeId(preferenceKey, originalSeason)
         : [null, null, null];
       log("info", `[system] [match] prefer animeId: ${preferAnimeId} from ${preferSource}`);
-      attempt = await executeMatchAttempt({
+      const preference = resolveCleanedMatchPreference(parsed, title, originalSeason);
+      const recoveryRequest = { title, season: originalSeason, episode: originalEpisode, year: originalYear };
+      const recoveryEligible = globals.useBangumiData && !configuredMapping && !manualPreferenceTitle && !hasTitleMapping
+        && !preference && !preferAnimeId && !preferSource && offsets?.[String(originalSeason)] === undefined;
+      const favorite = recoveryEligible && (resolveFavoriteForSearchKeyword(`${title}_S${originalSeason}`, originalYear)
+        || resolveFileFavorite(title, originalYear, originalSeason, legacyRequestTitles));
+      const canRecover = Boolean(recoveryEligible && !favorite);
+      const recoveryTicket = canRecover && !globals.aiValid ? recoveryCacheTicket(recoveryRequest, preferredPlatform) : null;
+      attempt = recoveryTicket ? recoveryMatchCache.read(recoveryTicket, recoveryCacheOptions) : null;
+      if (attempt) log('info', '[system] [absolute-episode] Reusing verified recovery match', recoveryRequest);
+      attempt ??= await executeMatchAttempt({
         req,
         title,
-        preference: resolveCleanedMatchPreference(parsed, title, originalSeason),
+        preference,
         season: originalSeason,
         episode: originalEpisode,
         year: originalYear,
@@ -3427,6 +3461,9 @@ export async function matchAnime(url, req, clientIp) {
       });
       if (parsed.legacyRequestTitle && preferenceKey !== title && globals.rememberLastSelect) {
         attempt.preferenceKey = preferenceKey;
+      }
+      if (canRecover && attempt.matchOrigin !== 'recovery') {
+        attempt = await recoverNumberedMatch(attempt, recoveryRequest, req, recoveryTicket);
       }
     }
 
@@ -3542,6 +3579,112 @@ export async function matchAnime(url, req, clientIp) {
       400
     );
   }
+}
+
+function recoveryCacheTicket(request, preferredPlatform) {
+  return recoveryMatchCache.ticket({
+    searchCache: globals.searchCache,
+    request,
+    preferredPlatform,
+    signature: JSON.stringify([globals.envs, globals.aiValid], (_key, value) => value instanceof Map
+      ? [...value] : value instanceof RegExp ? String(value) : value),
+    generation: getBangumiDataGeneration()
+  });
+}
+
+const recoveryCacheOptions = {
+  ttlMs: () => globals.searchCacheMinutes * 60000,
+  generation: getBangumiDataGeneration,
+  current: ticket => recoveryCacheTicket(ticket.request, ticket.preferredPlatform),
+  isFavorite: key => Boolean(resolveFavoriteForSearchKeyword(key)),
+  isPlayable: attempt => {
+    const episode = attempt.resEpisode;
+    if (findUrlById(episode.episodeId) !== episode.url || findTitleById(episode.episodeId) !== episode.episodeTitle
+        || findAnimeTitleById(episode.episodeId) !== attempt.resAnime.animeTitle) return false;
+    const comments = getCommentCache(resolveCommentCacheKey(episode.url, globals.envs?.danmuOffset));
+    return Array.isArray(comments) && comments.length > 0;
+  }
+};
+
+async function recoverNumberedMatch(attempt, request, req, recoveryTicket) {
+  if (attempt.resEpisode && !['spillover', 'fallback'].includes(attempt.matchOrigin)) return attempt;
+  if (!Number.isSafeInteger(request.season) || request.season < 1 || !Number.isSafeInteger(request.episode) || request.episode < 1) return attempt;
+  let context;
+  try {
+    context = resolveRecoveryContext(await searchBangumiData(request.title, ['tmdb']), request);
+  } catch (error) {
+    log('warn', `[system] [absolute-episode] Metadata unavailable: ${error.name}`);
+    return attempt;
+  }
+  if (!context) return attempt;
+  const { searchData, detailStore, dynamicPlatformOrder } = attempt.recoveryData;
+  const episodesFor = anime => (getBangumiDataForMatch(anime, detailStore)?.bangumi?.episodes || [])
+    .filter(episode => !globals.episodeTitleFilter.test(episode.episodeTitle));
+  if (attempt.resEpisode) {
+    const inspection = inspectRecoveryCandidate(attempt.resAnime, episodesFor(attempt.resAnime), context, request);
+    if (!isProvenWrongEpisode(inspection, attempt.resEpisode)) return attempt;
+  }
+  const rejected = [];
+  const collect = animes => {
+    const candidates = [];
+    for (const anime of animes) {
+      if (globals.animeTitleFilter?.test(anime.animeTitle)) continue;
+      const inspection = inspectRecoveryCandidate(anime, episodesFor(anime), context, request);
+      if (!inspection.targets.length) rejected.push({ animeId: anime.animeId, reason: inspection.reason });
+      for (const episode of inspection.targets) candidates.push({ resAnime: anime, resEpisode: episode });
+    }
+    return candidates;
+  };
+  let candidates = collect(searchData.animes || []);
+  if (!candidates.length && !resolveFavoriteForSearchKeyword(`${request.title}_S${context.season}`)) {
+    try {
+      const targetDetails = new Map();
+      const cached = getSearchCache(`${request.title}_S${context.season}`, targetDetails);
+      for (const [key, value] of targetDetails) detailStore.set(key, value);
+      candidates = collect(cached || []);
+      if (!candidates.length) {
+        targetDetails.clear();
+        const searchUrl = buildSearchAnimeUrl(req.url, request.title, context.season, context.relativeEpisode);
+        const response = await searchAnime(searchUrl, null, null, targetDetails, dynamicPlatformOrder[0] || null, true, undefined, null, true);
+        const refreshed = await response.json();
+        for (const [key, value] of targetDetails) detailStore.set(key, value);
+        candidates = collect(refreshed.animes || []);
+      }
+    } catch (error) {
+      log('warn', `[system] [absolute-episode] Target season search failed: ${error.name}`);
+    }
+  }
+  const ordered = [];
+  const seen = new Set();
+  for (const platform of [...new Set([...dynamicPlatformOrder, null])]) {
+    const ranked = candidates.map(candidate => {
+      const identity = extractPlatformFromTitle(candidate.resAnime.animeTitle) || candidate.resAnime.source;
+      const episodePlatform = extractEpisodeTitle(candidate.resEpisode.episodeTitle);
+      const combined = [...new Set([identity, episodePlatform].filter(Boolean)
+        .flatMap(value => value.split(/[&＆]/).map(part => part.trim().toLowerCase())))].join('&');
+      return { candidate, score: platform ? getPlatformMatchScore(combined, platform) : 1 };
+    }).filter(row => row.score > 0).sort((left, right) => right.score - left.score);
+    for (const { candidate } of ranked) {
+      const key = candidate.resEpisode.url || String(candidate.resEpisode.episodeId);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ordered.push(candidate);
+      }
+    }
+  }
+  const verifiedTicket = recoveryTicket ? recoveryMatchCache.capture(recoveryTicket) : null;
+  const result = await probeRecoveryCandidates(ordered, candidate => probeCommentResponse(() =>
+    getComment(`/api/v2/comment/${candidate.resEpisode.episodeId}`, 'json', false, null, false, true)));
+  log('info', '[system] [absolute-episode] Recovery result', {
+    request, tmdbId: context.boundary.tmdbId, season: context.season,
+    episode: context.relativeEpisode, absoluteEpisode: context.absoluteEpisode,
+    rejected, probes: result.diagnostics, matched: Boolean(result.selected)
+  });
+  const selectedStatus = result.diagnostics.findLast(entry => entry.episodeId === result.selected?.resEpisode.episodeId)?.status;
+  const recovered = { ...attempt, resAnime: null, resEpisode: null, ...result.selected, spilloverMatched: false, matchOrigin: 'recovery',
+    recoveryAvailable: selectedStatus === 'available', recoverySeason: context.season };
+  if (verifiedTicket) recoveryMatchCache.write(verifiedTicket, recovered, recoveryCacheOptions);
+  return recovered;
 }
 
 // Extracted function for GET /api/v2/search/episodes
@@ -3872,9 +4015,10 @@ export function buildBangumiData(anime, idParam = "", preferredPlatform = null, 
 /**
  * 处理聚合源弹幕获取
  * @param {string} url 聚合URL
+ * @param {string|null} cacheKey 可选的已带偏移签名的缓存键
  * @returns {Promise<Array>} 合并后的弹幕列表
  */
-async function fetchMergedComments(url, animeTitle, commentId) {
+async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) {
   const parts = url.split(MERGE_DELIMITER);
   const partMetas = parts.map((part) => {
     const firstColonIndex = part.indexOf(':');
@@ -3920,7 +4064,7 @@ async function fetchMergedComments(url, animeTitle, commentId) {
   log("info", `[merge] 开始获取 [${sourceTag}] 聚合弹幕...`);
 
   // 1. 检查聚合缓存
-  const cached = getCommentCache(resolveCommentCacheKey(url));
+  const cached = getCommentCache(cacheKey || resolveCommentCacheKey(url));
   if (cached) {
     log("info", `[merge] 命中缓存 [${sourceTag}]，返回 ${cached.length} 条`);
     return cached;
@@ -4090,7 +4234,7 @@ async function fetchMergedComments(url, animeTitle, commentId) {
 }
 
 // Extracted function for GET /api/v2/comment/:commentId
-export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false) {
+export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false, probeOnly = false) {
   const phase = createPhaseTimer();
   markStepActive('弹幕·资源定位');
   const commentId = parseInt(path.split("/").pop());
@@ -4159,7 +4303,9 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
 
   // 检查弹幕缓存
   markStepActive('弹幕·缓存查询');
-  const cacheKey = resolveCommentCacheKey(url);
+  const offsetSignature = globals.envs?.danmuOffset;
+  const cacheKey = resolveCommentCacheKey(url, offsetSignature);
+  const cacheTraceKey = maskCredentialParams(resolveCommentCacheKey(url)) + (offsetSignature ? ' [DANMU_OFFSET]' : '');
   const cachedComments = getCommentCache(cacheKey);
   if (cachedComments !== null) {
     let videoDuration = shouldAttachDuration ? await resolveMergedDuration(url) : null;
@@ -4174,24 +4320,24 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     );
     recordConfigEffect('COMMENT_CACHE_MINUTES', {
       label: '弹幕缓存', kind: 'stats', hit: true,
-      context: { 缓存键: maskCredentialParams(cacheKey), 有效期: `${globals.commentCacheMinutes} 分钟` },
+      context: { 缓存键: cacheTraceKey, 有效期: `${globals.commentCacheMinutes} 分钟` },
       summary: `命中缓存，直接返回 ${cachedComments.length} 条弹幕`,
     });
     phase('弹幕·缓存查询', {
       status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
-      inputs: { cacheKey: maskCredentialParams(cacheKey) }, outputs: { count: cachedComments.length },
+      inputs: { cacheKey: cacheTraceKey }, outputs: { count: cachedComments.length },
     });
     return formatDanmuResponse(responseData, queryFormat);
   }
 
   recordConfigEffect('COMMENT_CACHE_MINUTES', {
     label: '弹幕缓存', kind: 'stats', hit: false,
-    context: { 缓存键: maskCredentialParams(cacheKey), 有效期: `${globals.commentCacheMinutes} 分钟` },
+    context: { 缓存键: cacheTraceKey, 有效期: `${globals.commentCacheMinutes} 分钟` },
     summary: '未命中缓存，继续抓取弹幕',
   });
   phase('弹幕·缓存查询', {
     status: 'miss', reason: '弹幕缓存未命中，开始向弹幕源请求',
-    inputs: { cacheKey: maskCredentialParams(cacheKey) }, outputs: { count: 0 },
+    inputs: { cacheKey: cacheTraceKey }, outputs: { count: 0 },
   });
   markStepActive('弹幕·抓取与过滤');
 
@@ -4209,7 +4355,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
 
   if (url && url.includes(MERGE_DELIMITER)) {
-    danmus = await fetchMergedComments(url, animeTitle, commentId);
+    danmus = await fetchMergedComments(url, animeTitle, commentId, cacheKey);
   } else {
     const commentUrl = cleanUrl;
     const isHongguoUrl = isHongguoPlayerUrl(commentUrl) || isHongguoSeriesId(commentUrl);
@@ -4241,6 +4387,8 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(commentUrl, plat, segmentFlag));
     } else if (url.includes('.yfsp.tv')) {
       danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(commentUrl, plat, segmentFlag));
+    } else if (url.includes('5dm.dev')) {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(commentUrl, plat, segmentFlag));
     } else if (isHongguoUrl) {
       danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(commentUrl, 'hongguo', segmentFlag));
     } else if (/(?:bgm|bangumi)\.(?:tv|lol|pro)\/ep\/|chii\.in\/ep\//.test(url)) {
@@ -4303,7 +4451,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
 
   const [animeId, source, episodeTitle, animeAliases] = findAnimeIdByCommentId(commentId);
-  if (animeId && source) {
+  if (animeId && source && !probeOnly) {
     let lastTitle = null;
     let lastSeason = null;
     let offset = null;
@@ -4583,6 +4731,8 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(cleanUrl, "maiduidui", segmentFlag));
     } else if (url.includes('.yfsp.tv')) {
       danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(cleanUrl, "aiyifan", segmentFlag));
+    } else if (url.includes('5dm.dev')) {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(cleanUrl, "5dm", segmentFlag));
     } else if (isHongguoPlayerUrl(cleanUrl)) {
       danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(cleanUrl, "hongguo", segmentFlag));
     } else {
@@ -4744,6 +4894,10 @@ export async function getSegmentComment(segment, queryFormat) {
       danmus = await sourceLogContext.run('dandan', () => dandanSource.getSegmentComments(segment));
     } else if (platform === "animeko") {
       danmus = await sourceLogContext.run('animeko', () => animekoSource.getSegmentComments(segment));
+    } else if (platform === "lanerc") {
+      danmus = await sourceLogContext.run('lanerc', () => lanercSource.getSegmentComments(segment));
+    } else if (platform === "5dm") {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getSegmentComments(segment));
     } else if (platform === "custom") {
       danmus = await sourceLogContext.run('custom', () => customSource.getSegmentComments(segment));
     } else if (platform === "local") {
