@@ -143,3 +143,11 @@ Reviewed `e78bfe4..188fbbb` (21 changes, four merge commits, 78 changed paths). 
 - MATCH-001, CACHE-001 and SEARCH-001 adopt year and season identities, with bounded search, complete-result writes, legacy favorites and original episode counts preserved.
 - HONGGUO-001 and LOCAL-001 adopt merged episode metadata and distinct local resource identities. Keep the web timeout, duration inference, incomplete-cache protection and optional storage guards.
 - AUTH-001, SOURCE-001, PERF-001 and COLOR-001 retain existing safeguards. Adopt the Forward transport split and Rex tests with the existing server HTTP cancellation path.
+
+## v1.22.2 integration review
+
+Reviewed `188fbbb..bf5e8d1` (20 commits, 47 upstream paths). See [UPSTREAM_REVIEW_v1.22.2.md](UPSTREAM_REVIEW_v1.22.2.md).
+
+- MATCH-001, CACHE-001 and SEARCH-001 adopt absolute episode recovery and offset-aware comment caching. Preserve source budgets, complete-result writes, season-scoped favorites and credential masking.
+- SOURCE-001 and PERF-001 integrate Lanerc and 5dm with the lazy registry and HTTP probe accounting with cancellation. Source defaults stay unchanged.
+- AUTH-001, COLOR-001, HONGGUO-001 and LOCAL-001 retain existing safeguards. Adopt background AI verification and ASS output, including the dependency lock for CI.

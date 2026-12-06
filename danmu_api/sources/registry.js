@@ -35,6 +35,8 @@ import MaiduiduiSource from './maiduidui.js';
 import AiyifanSource from './aiyifan.js';
 import HongguoSource from './hongguo.js';
 import AnimekoSource from './animeko.js';
+import LanercSource from './lanerc.js';
+import FiveDmSource from './5dm.js';
 import OtherSource from './other.js';
 import LocalSource from './local.js';
 
@@ -90,6 +92,8 @@ const SOURCE_REGISTRY = [
   { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], canMerge: true, displayName: '爱壹帆' },
   { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], canMerge: true, canDirect: true, displayName: '红果短剧' },
   { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Animeko' },
+  { key: 'lanerc',    logName: '',        factory: () => new LanercSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Lanerc' },
+  { key: '5dm',       logName: '',        factory: () => new FiveDmSource(), deps: [], canMerge: true, canDirect: true, displayName: '5dm' },
   { key: 'local',     logName: 'local',   factory: () => new LocalSource(), deps: [], canDirect: true, displayName: '本地弹幕' },
   { key: 'other',     logName: '',        factory: () => new OtherSource(), deps: [], canSearch: false, canHandle: false, displayName: '第三方弹幕服务器' },
 ];
