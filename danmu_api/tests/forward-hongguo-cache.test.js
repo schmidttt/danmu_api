@@ -58,6 +58,33 @@ test('Forward hongguo selection bindings avoid network validation in both builds
     const bundle = await fs.readFile(new URL(`../../dist/logvar-danmu${debug ? '.debug' : ''}.js`, import.meta.url), 'utf8');
     const label = debug ? 'debug' : 'release';
 
+    await suite.test(`${label} playback IDs isolate same-title results and fall back on missing details`, async () => {
+      const { context, source, params } = await createRuntime(bundle, new Map(), false);
+      const title = '红果测试 & 同名';
+      const otherId = '7671966197985856543';
+      const ordinaryId = '7671966197985856544';
+      const searches = [];
+      source.search = async keyword => {
+        searches.push(keyword);
+        return [{ seriesId: ordinaryId, name: title, episodeCount: 1 }];
+      };
+      source.getEpisodes = async id => {
+        if (id === '123456') throw new Error('detail unavailable');
+        return { episodes: [{ index: 1, vid, duration: 90 }], totalCount: 1 };
+      };
+      const lookup = async options => {
+        const result = await context.searchDanmu({ ...params, title, ...options });
+        return result.animes.find(anime => anime.source === 'hongguo')?.bangumiId;
+      };
+      assert.equal(await lookup({}), ordinaryId);
+      assert.equal(await lookup({ link: 'hguo:' + seriesId + '|2|32' }), seriesId);
+      assert.equal(await lookup({ videoUrl: 'https://hongguoduanju.com/player/' + otherId + '/123' }), otherId);
+      assert.equal(await lookup({ link: 'hguo:invalid' }), ordinaryId);
+      assert.deepEqual(searches, [title]);
+      assert.equal(await lookup({ link: 'hongguo:123456' }), ordinaryId);
+      assert.deepEqual(searches, [title, title]);
+    });
+
     await suite.test(`${label} fresh caches and per-segment reads do not load episodes`, async () => {
       const { context, store, source, calls, params, key } = await createRuntime(bundle);
       source.episodeListCache.set(seriesId, { timestamp: clock - 6 * 60_000, value: { episodes: [] } });
