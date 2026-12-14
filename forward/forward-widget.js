@@ -3,7 +3,7 @@ import { Globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import { simplized } from '../danmu_api/utils/zh-util.js';
 import { resolveEpisodeContextById } from '../danmu_api/utils/cache-util.js';
-import { parseHongguoEpisodeId } from '../danmu_api/sources/hongguo.js';
+import { parseHongguoEpisodeId, parseHongguoPlayerUrl } from '../danmu_api/sources/hongguo.js';
 import { getSourceByKey } from '../danmu_api/sources/registry.js';
 
 const wv = typeof widgetVersion !== 'undefined' ? widgetVersion : Globals.VERSION;
@@ -986,6 +986,19 @@ async function removeCaches() {
 
 const PREFIX_URL = "http://localhost:9321"
 
+function hongguoPlaybackSeriesId(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  const native = text.match(/^(?:hguo|hongguo):(\d{6,24})(?:\|[^#]*)?$/i);
+  if (native) return native[1];
+  try {
+    const { seriesId } = parseHongguoPlayerUrl(text);
+    return /^\d{6,24}$/.test(seriesId) ? seriesId : null;
+  } catch {
+    return null;
+  }
+}
+
 async function searchDanmuCore(params) {
   const { tmdbId, type, title, season, link, videoUrl, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
@@ -1002,7 +1015,10 @@ async function searchDanmuCore(params) {
     log("info", `[Forward] searchAnime converted traditional to simplified: ${title} -> ${simplifiedTitle}`);
   }
 
-  const response = await searchAnime(new URL(`${PREFIX_URL}/api/v2/search/anime?keyword=${simplifiedTitle}`));
+  const seriesId = hongguoPlaybackSeriesId(link) || hongguoPlaybackSeriesId(videoUrl);
+  // Rex 的 URL 兼容层每次读取 searchParams 都会重新解析查询字符串。
+  const hint = seriesId ? `&hongguoSeriesId=${seriesId}` : '';
+  const response = await searchAnime(new URL(`${PREFIX_URL}/api/v2/search/anime?keyword=${encodeURIComponent(simplifiedTitle)}${hint}`));
   const resJson = await response.json();
   const curAnimes = resJson.animes;
 

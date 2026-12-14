@@ -627,25 +627,48 @@ export function resolveSearchFallbackSources(primaryOrder = [], fallbackOrder = 
   });
 }
 
-function createSourceSearchPromise(source, queryTitle, preferAnimeId = null, preferSource = null) {
+async function searchHongguoBySeriesId(source, title, seriesId) {
+  try {
+    const details = await source.getEpisodes(seriesId);
+    if (details?.episodes?.length) {
+      return [{
+        seriesId,
+        name: title,
+        episodeCount: details.totalCount || details.episodes.length,
+        year: details.year,
+        imageUrl: details.imageUrl,
+      }];
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    log("warn", "[Hongguo] 播放链接的剧集详情不可用，回退到标题搜索");
+  }
+  throwIfRequestCancelled();
+  return source.search(title);
+}
+
+function createSourceSearchPromise(source, queryTitle, preferAnimeId, preferSource, hongguoSeriesId) {
   const meta = getSourceMetaByKey(source);
   if (!meta?.canSearch) {
     log("warn", `[system] [createSourceSearchPromise] 未注册或不可搜索的源键 ${formatSourceKeyForLog(source)}，已跳过`);
     return Promise.resolve([]);
   }
 
+  if (source === 'hongguo' && hongguoSeriesId) {
+    return sourceLogContext.run(meta.logName, () => searchHongguoBySeriesId(meta.instance, queryTitle, hongguoSeriesId));
+  }
   const args = meta.buildSearchArgs(queryTitle, preferAnimeId, preferSource);
   return sourceLogContext.run(meta.logName, () => meta.instance.search(...args));
 }
 
-async function executeSearchPipelines(sourceOrder, queryTitle, querySeason, preferAnimeId, preferSource, resultData, curAnimes, requestAnimeDetailsMap, deadline, perSourceRows) {
+async function executeSearchPipelines(sourceOrder, queryTitle, querySeason, preferAnimeId, preferSource, resultData, curAnimes, requestAnimeDetailsMap, deadline, perSourceRows, hongguoSeriesId) {
   let incomplete = false;
   const pipelineTasks = sourceOrder.map((source) => {
     const isolatedAnimes = [];
     const isolatedDetailStore = new Map();
     const task = { key: source, animes: isolatedAnimes, detailStore: isolatedDetailStore, startedAt: Date.now(), elapsedMs: 0, rawCount: 0, handlerFailed: false, errors: [] };
     const pipelinePromise = runWithRequestBudget(deadline - Date.now(), async () => {
-      const searchResult = await createSourceSearchPromise(source, queryTitle, preferAnimeId, preferSource);
+      const searchResult = await createSourceSearchPromise(source, queryTitle, preferAnimeId, preferSource, hongguoSeriesId);
       throwIfRequestCancelled();
       task.rawCount = countRawCandidates(searchResult);
       resultData[source] = searchResult;
@@ -865,13 +888,18 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   }
 
   const requestAnimeDetailsMap = detailStore instanceof Map ? detailStore : new Map();
+  const hintedId = url.searchParams.get("hongguoSeriesId");
+  const hongguoEnabled = globals.sourceOrderArr.includes('hongguo') || globals.sourceFallbackOrderArr?.includes('hongguo');
+  const hongguoSeriesId = hongguoEnabled && /^\d{6,24}$/.test(hintedId) ? hintedId : null;
+  // 剧集 ID 只用于本次请求，避免同名短剧共用标题缓存。
+  const skipTitleCache = forceRefresh || Boolean(hongguoSeriesId);
   const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
   const scopedCacheKey = season => matchCacheFallback?.year
     ? matchSearchCacheKey(queryTitle, matchCacheFallback.year, season) : null;
   const readExactCache = (key, details) => getExactMatchCache(key, details, matchCacheFallback?.year, querySeason);
   const readCache = key => getSearchCache(key, requestAnimeDetailsMap, matchCacheFallback?.year);
   const storeSearchResults = (season, results) => {
-    if (matchCacheFallback?.deferCacheWrite) return;
+    if (hongguoSeriesId || matchCacheFallback?.deferCacheWrite) return;
     const key = season !== null ? `${queryTitle}_S${season}` : queryTitle;
     setSearchCache(key, results, requestAnimeDetailsMap);
     const scopedKey = scopedCacheKey(season);
@@ -1024,13 +1052,13 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   }
 
   // 检查普通搜索缓存；刷新收藏时显式跳过所有缓存。
-  const scoped = !forceRefresh && scopedCacheKey(querySeason)
+  const scoped = !skipTitleCache && scopedCacheKey(querySeason)
     ? readExactCache(scopedCacheKey(querySeason), requestAnimeDetailsMap) : null;
-  let cachedResults = forceRefresh ? null : scoped?.results ?? readCache(cacheKey);
+  let cachedResults = skipTitleCache ? null : scoped?.results ?? readCache(cacheKey);
   let cachedKey = scoped ? scopedCacheKey(querySeason) : cacheKey;
 
   // 如果带季度的特定缓存未命中，尝试获取不带季度的通用搜索缓存
-  if (!forceRefresh && cachedResults === null && hasSeasonValue(querySeason) && Number(querySeason) !== 0) {
+  if (!skipTitleCache && cachedResults === null && hasSeasonValue(querySeason) && Number(querySeason) !== 0) {
     const genericCachedResults = readCache(queryTitle);
     if (genericCachedResults !== null) {
       log("info", `[system] [searchAnime] Cache miss for ${cacheKey}, fallback to generic cache for ${queryTitle}`);
@@ -1299,7 +1327,8 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       curAnimes,
       requestAnimeDetailsMap,
       primaryDeadline,
-      perSourceRows
+      perSourceRows,
+      hongguoSeriesId
     );
 
     // 主源全部无结果时再启动兜底，避免正常请求重复抓取相同平台。
@@ -1315,7 +1344,8 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
         curAnimes,
         requestAnimeDetailsMap,
         searchDeadline,
-        perSourceRows
+        perSourceRows,
+        hongguoSeriesId
       );
       searchIncomplete ||= fallbackIncomplete;
       activeSearchOrder.push(...fallbackSources);
@@ -1574,8 +1604,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     const responseAnimes = curAnimes.map(({ links, ...pureAnime }) => pureAnime);
 
     // 缓存搜索结果
-    if (responseAnimes.length > 0 && !searchIncomplete) {
-      if (forceRefresh && !matchCacheFallback?.deferCacheWrite) removeRelatedSearchCaches(queryTitle, { matchOnly: true });
+    const cacheable = responseAnimes.length > 0 && !searchIncomplete && !hongguoSeriesId && !matchCacheFallback?.deferCacheWrite;
+    if (cacheable) {
+      if (forceRefresh) removeRelatedSearchCaches(queryTitle, { matchOnly: true });
       storeSearchResults(querySeason, responseAnimes);
     }
 
@@ -1585,7 +1616,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       outputs: {
         finalCount: responseAnimes.length,
         // 结果为空时不写搜索缓存，下次请求会重新检索；有结果时命中缓存可省去逐源请求
-        searchCacheWritten: responseAnimes.length > 0 && !searchIncomplete && !matchCacheFallback?.deferCacheWrite,
+        searchCacheWritten: cacheable,
         count: responseAnimes.length,
       },
     });
