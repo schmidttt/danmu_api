@@ -11,6 +11,7 @@ import { getLastSearch, setPreferForTitle } from '../../utils/cache-util.js';
 import { addFavorite } from '../../utils/favorite-util.js';
 import { createTrace, finishTrace, runWithTrace, useAsyncLocalStorage } from '../../utils/pipeline-trace.js';
 import { createFavoriteAnime, favoriteSearchResult, resetFavoriteState } from '../helpers/favorites.js';
+import { mockPublicDns } from '../helpers/context.js';
 
 const testRootDirectory = process.cwd();
 useAsyncLocalStorage(AsyncLocalStorage);
@@ -454,6 +455,7 @@ test('recovery preserves ordinary matches, priorities and request state', async 
     if (String(input).includes('network-error')) throw new Error('network failure');
     return new Response('{}');
   });
+  mockPublicDns(suite);
   suite.mock.method(source, 'search', async query => { calls.search.push(query); return searchPayload; });
   suite.mock.method(source, 'handleAnimes', async (_data, _query, animes, details, season) => {
     calls.details.push(season);

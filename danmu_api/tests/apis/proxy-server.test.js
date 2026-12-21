@@ -1,20 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import https from 'node:https';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
+import { createProxyServer } from '../../utils/proxy-server-util.js';
+import { mockPublicDns } from '../helpers/context.js';
 
-// Exercise the actual proxy factory without starting the main server, reading .env,
-// watching configuration, or initializing persistent production storage.
-const serverSource = readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
-const start = serverSource.indexOf('function createProxyServer() {');
-const end = serverSource.indexOf('\n/**', start);
-assert.ok(start >= 0 && end > start);
-const createProxyServer = vm.runInNewContext(
-  `${serverSource.slice(start, end)}; createProxyServer`,
-  { http, https, URL, process: { env: {} }, console: { log() {}, error() {} } },
-);
+// Exercise the actual proxy and its public-target checks. Only the test transport
+// connects the validated fixture host to the local listener.
+async function upstreamFixture(t, upstream) {
+  const local = new URL(await listen(upstream));
+  mockPublicDns(t);
+  const previousProxy = process.env.PROXY_URL;
+  delete process.env.PROXY_URL;
+  t.after(() => { if (previousProxy !== undefined) process.env.PROXY_URL = previousProxy; });
+  const request = http.request;
+  t.mock.method(http, 'request', (options, ...args) => {
+    if (options?.hostname !== 'fixture.example') return request(options, ...args);
+    assert.equal(typeof options.lookup, 'function');
+    return request({ ...options, hostname: local.hostname, port: local.port, lookup: undefined }, ...args);
+  });
+  return 'http://fixture.example';
+}
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -35,7 +40,7 @@ test('local proxy preserves POST bytes and waits for a response after request co
   });
   const proxy = createProxyServer();
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
-  const target = await listen(upstream);
+  const target = await upstreamFixture(t, upstream);
   const proxyUrl = await listen(proxy);
   const payload = JSON.stringify({ title: '弹幕测试', page: 2 });
   const result = await new Promise((resolve, reject) => {
@@ -59,7 +64,7 @@ test('local proxy returns an error when upstream resets a connected client reque
   const upstream = http.createServer(req => req.socket.destroy());
   const proxy = createProxyServer();
   t.after(() => { proxy.closeAllConnections(); proxy.close(); upstream.closeAllConnections(); upstream.close(); });
-  const target = await listen(upstream);
+  const target = await upstreamFixture(t, upstream);
   const proxyUrl = await listen(proxy);
   const response = await fetch(`${proxyUrl}/proxy?url=${encodeURIComponent(target)}`, { signal: AbortSignal.timeout(2000) });
   assert.equal(response.status, 500);

@@ -22,16 +22,16 @@ import HanjutvSource from './hanjutv.js';
 import BahamutSource from './bahamut.js';
 import DandanSource from './dandan.js';
 import CustomSource from './custom.js';
-import TencentSource from './tencent.js';
+import { TencentDanAnySource } from './dan-any-adapters.js';
 import IqiyiSource from './iqiyi.js';
 import MangoSource from './mango.js';
 import BilibiliSource from './bilibili.js';
 import MiguSource from './migu.js';
-import YoukuSource from './youku.js';
+import { YoukuDanAnySource } from './dan-any-adapters.js';
 import SohuSource from './sohu.js';
 import LeshiSource from './leshi.js';
 import XiguaSource from './xigua.js';
-import MaiduiduiSource from './maiduidui.js';
+import MaiduiduiWebSource from './maiduidui-web.js';
 import AiyifanSource from './aiyifan.js';
 import HongguoSource from './hongguo.js';
 import AnimekoSource from './animeko.js';
@@ -79,16 +79,16 @@ const SOURCE_REGISTRY = [
   { key: 'custom',    logName: '',        factory: () => new CustomSource(), deps: [], canDirect: true, displayName: '自定义源',
     handleAdapter: (instance, searchResult, queryTitle, isolatedAnimes, isolatedDetailStore) =>
       instance.handleAnimes(searchResult, queryTitle, isolatedAnimes, isolatedDetailStore) },
-  { key: 'tencent',   logName: '',        factory: () => new TencentSource(), deps: [], canMerge: true, displayName: '腾讯视频' },
+  { key: 'tencent',   logName: '',        factory: () => new TencentDanAnySource(), deps: [], canMerge: true, displayName: '腾讯视频' },
   { key: 'iqiyi',     logName: '',        factory: () => new IqiyiSource(), deps: [], canMerge: true, displayName: '爱奇艺' },
   { key: 'imgo',      logName: 'mango',   factory: () => new MangoSource(), deps: [], canMerge: true, displayName: '芒果 TV' },
   { key: 'bilibili',  logName: '',        factory: () => new BilibiliSource(), deps: [], canMerge: true, displayName: '哔哩哔哩' },
   { key: 'migu',      logName: '',        factory: () => new MiguSource(), deps: [], canMerge: true, displayName: '咪咕视频' },
-  { key: 'youku',     logName: '',        factory: () => new YoukuSource(), deps: [], canMerge: true, displayName: '优酷' },
+  { key: 'youku',     logName: '',        factory: () => new YoukuDanAnySource(), deps: [], canMerge: true, displayName: '优酷' },
   { key: 'sohu',      logName: '',        factory: () => new SohuSource(), deps: [], canMerge: true, displayName: '搜狐视频' },
   { key: 'leshi',     logName: '',        factory: () => new LeshiSource(), deps: [], canMerge: true, displayName: '乐视视频' },
   { key: 'xigua',     logName: '',        factory: () => new XiguaSource(), deps: [], canMerge: true, displayName: '西瓜视频' },
-  { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiSource(), deps: [], canMerge: true, displayName: '埋堆堆' },
+  { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiWebSource(), deps: [], canMerge: true, displayName: '埋堆堆' },
   { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], canMerge: true, displayName: '爱壹帆' },
   { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], canMerge: true, canDirect: true, displayName: '红果短剧' },
   { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Animeko' },

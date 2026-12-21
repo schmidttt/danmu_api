@@ -52,7 +52,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(inputs.includes('danmu_api/utils/http-shared.js'));
       assert.ok(!inputs.includes('danmu_api/utils/http-util.js'));
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
-      assert.ok(!inputs.some(input => /node_modules\/(?:@dan-uni\/dan-any-ext-ass|@bokuweb\/zstd-wasm|base16384)\//.test(input)));
+      assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@dan-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('STCharacters')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('TSCharacters')));
@@ -71,6 +71,25 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       for (const name of ['fetch', 'process', 'Buffer', 'require', 'TextEncoder', 'TextDecoder']) {
         assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
       }
+    });
+
+    await suite.test(`${label} registered Maiduidui search retries empty pages and transient errors`, async () => {
+      const context = createRuntime(bundle);
+      const source = vm.runInContext("getSourceByKey('maiduidui')", context);
+      const calls = [];
+      context.Widget.http.post = async (url, body, options) => {
+        calls.push(options);
+        const resultData = calls.length < 2 ? [] : [{ name: '测试', uuid: 's1', vodType: 0 }];
+        return { statusCode: 200, data: { msgType: 0, data: { searchResultList: [{ resultData }] } } };
+      };
+      const result = await source.search('测试');
+      assert.equal(result[0].url, 's1');
+      assert.deepEqual(calls.map(o => o.timeout), [8000, 8000]);
+      assert.equal(calls[0].headers.Referer, 'https://www.mddcloud.com.cn/search?q=' + encodeURIComponent('测试'));
+      let attempts = 0;
+      context.Widget.http.post = async () => { attempts++; return { statusCode: 503 }; };
+      assert.equal((await source.search('测试')).length, 0);
+      assert.equal(attempts, 2);
     });
 
     await suite.test(`${label} ASS remains JSON without loading the extension`, async () => {
