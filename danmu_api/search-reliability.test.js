@@ -1,3 +1,4 @@
+import { withMockFetch as withFetch } from './tests/helpers/context.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Globals, globals } from './configs/globals.js';
@@ -56,12 +57,6 @@ function healthy(id, source, delay = 0) {
       results.push(anime);
     },
   };
-}
-
-async function withFetch(mock, run) {
-  const original = globalThis.fetch;
-  globalThis.fetch = mock;
-  try { return await run(); } finally { globalThis.fetch = original; }
 }
 
 function stalledBody(_url, { signal }) {

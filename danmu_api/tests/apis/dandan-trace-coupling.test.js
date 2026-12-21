@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Globals } from '../../configs/globals.js';
 import { addAnime, getCommentCache, setCommentCache, setSearchCache } from '../../utils/cache-util.js';
-import { getComment, getCommentByUrl, getSegmentComment, searchAnime } from '../../apis/dandan-api.js';
+import { getComment, getCommentByUrl, getSegmentComment, resolveSegmentCacheKey, searchAnime } from '../../apis/dandan-api.js';
 import { getSourceByKey } from '../../sources/registry.js';
 import { resetSearchState } from '../helpers/context.js';
 import {
@@ -151,19 +151,21 @@ for (const cacheHit of [true, false]) {
         source: 'tencent', links: [{ title: '【qq】第1集', url }],
       }), true);
       const id = Globals.animes[0].links[0].id;
-      if (cacheHit) setCommentCache(url, comments);
+      const segment = { url, type: 'qq', segment_start: 0, segment_end: 30 };
+      const key = entry === 'segment' ? resolveSegmentCacheKey(segment) : url;
+      if (cacheHit) setCommentCache(key, comments);
       const trace = createTrace('GET', '/api/v2/comment');
       const response = await runWithTrace(trace, () => {
         if (entry === 'id') return getComment(`/api/v2/comment/${id}`, 'json', false);
         if (entry === 'url') return getCommentByUrl(url, 'json', false);
-        return getSegmentComment({ url, type: 'qq', segment_start: 0, segment_end: 30 }, 'json');
+        return getSegmentComment(segment, 'json');
       });
       assert.equal(response.status, 200, entry);
       assert.equal((await response.json()).count, 1, entry);
       const cacheStep = trace.steps.find(step => step.name.endsWith('缓存查询'));
       assert.equal(cacheStep.status, cacheHit ? 'hit' : 'miss', entry);
       assert.equal(cacheStep.inputs.cacheKey.includes('episode=1'), true, entry);
-      assert.equal(getCommentCache(url).length, 1, '真实地址仍是缓存键');
+      assert.equal(getCommentCache(key).length, 1, '真实地址参与缓存键，脱敏只发生在展示层');
       assert.doesNotMatch(JSON.stringify(trace), /synthetic-token|synthetic-sign/, entry);
     }
   });
@@ -205,4 +207,23 @@ test('主源失败后兜底结果与不完整搜索的缓存状态进入真实�
   const persistence = trace.steps.find(step => step.name === '搜索·持久化与响应');
   assert.equal(persistence.outputs.searchCacheWritten, false);
   assert.equal(Globals.searchCache.has(KEYWORD), false);
+});
+
+test('同一地址的不同时间分片独立缓存，重复请求命中原分片', async t => {
+  resetSearchState();
+  t.after(resetSearchState);
+  const source = getSourceByKey('tencent');
+  const calls = [];
+  t.mock.method(source, 'getSegmentComments', async segment => {
+    calls.push(segment.segment_start);
+    return [{ p: '1,1,16777215,qq', m: String(segment.segment_start) }];
+  });
+  const url = 'https://example.com/video';
+  setCommentCache(url, [{ p: '1,1,16777215,qq', m: '整集' }]);
+  for (const start of [0, 30, 0]) {
+    const response = await getSegmentComment({ type: 'qq', url, segment_start: start, segment_end: start + 30 }, 'json');
+    assert.equal((await response.json()).comments[0].m, String(start));
+  }
+  assert.deepEqual(calls, [0, 30]);
+  assert.equal(getCommentCache(url)[0].m, '整集');
 });

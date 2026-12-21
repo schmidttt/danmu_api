@@ -73,6 +73,25 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       }
     });
 
+    await suite.test(`${label} registered Maiduidui search retries empty pages and transient errors`, async () => {
+      const context = createRuntime(bundle);
+      const source = vm.runInContext("getSourceByKey('maiduidui')", context);
+      const calls = [];
+      context.Widget.http.post = async (url, body, options) => {
+        calls.push(options);
+        const resultData = calls.length < 2 ? [] : [{ name: '测试', uuid: 's1', vodType: 0 }];
+        return { statusCode: 200, data: { msgType: 0, data: { searchResultList: [{ resultData }] } } };
+      };
+      const result = await source.search('测试');
+      assert.equal(result[0].url, 's1');
+      assert.deepEqual(calls.map(o => o.timeout), [8000, 8000]);
+      assert.equal(calls[0].headers.Referer, 'https://www.mddcloud.com.cn/search?q=' + encodeURIComponent('测试'));
+      let attempts = 0;
+      context.Widget.http.post = async () => { attempts++; return { statusCode: 503 }; };
+      assert.equal((await source.search('测试')).length, 0);
+      assert.equal(attempts, 2);
+    });
+
     await suite.test(`${label} ASS remains JSON without loading the extension`, async () => {
       const context = createRuntime(bundle);
       const response = await vm.runInContext('formatDanmuResponse({ comments: [] }, "ass")', context);

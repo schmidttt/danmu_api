@@ -5055,7 +5055,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
   }
 }
 
-// Extracted function for GET /api/v2/segmentcomment
+// 各源的纯 ID 可重复，同一地址也可能按时间分片。与整集缓存分开，保留原始 URL 的偏移信息。
+export function resolveSegmentCacheKey(segment) {
+  const { type, segment_start, segment_end, url } = segment;
+  return JSON.stringify(['segment', type, segment_start, segment_end, resolveCommentCacheKey(url.trim())]);
+}
+
 export async function getSegmentComment(segment, queryFormat) {
   const phase = createPhaseTimer();
   markStepActive('分段弹幕·请求解析');
@@ -5104,7 +5109,8 @@ export async function getSegmentComment(segment, queryFormat) {
 
     // 检查弹幕缓存
     markStepActive('分段弹幕·缓存查询');
-    const cacheKey = resolveCommentCacheKey(url);
+    const cacheKey = resolveSegmentCacheKey(segment);
+    const cacheTraceKey = resolveSegmentCacheKey({ ...segment, url: maskCredentialParams(url) });
     const cachedComments = getCommentCache(cacheKey);
     if (cachedComments !== null) {
       const responseData = {
@@ -5116,7 +5122,7 @@ export async function getSegmentComment(segment, queryFormat) {
       };
       phase('分段弹幕·缓存查询', {
         status: 'hit', reason: '分段弹幕缓存命中',
-        inputs: { cacheKey: maskCredentialParams(cacheKey) }, outputs: { count: cachedComments.length },
+        inputs: { cacheKey: cacheTraceKey }, outputs: { count: cachedComments.length },
       });
       return formatDanmuResponse(responseData, queryFormat, {
         resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
@@ -5125,7 +5131,7 @@ export async function getSegmentComment(segment, queryFormat) {
 
     phase('分段弹幕·缓存查询', {
       status: 'miss', reason: '分段弹幕缓存未命中，开始向弹幕源请求',
-      inputs: { cacheKey: maskCredentialParams(cacheKey) }, outputs: { count: 0 },
+      inputs: { cacheKey: cacheTraceKey }, outputs: { count: 0 },
     });
     markStepActive('分段弹幕·抓取与过滤');
 

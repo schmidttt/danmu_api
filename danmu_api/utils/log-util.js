@@ -49,7 +49,8 @@ export function log(level, ...args) {
 // 遮蔽文本中 http(s) 链接查询串里的凭据类参数，与接口详情遮罩同口径
 function maskUrlCredentialsInText(text) {
   if (typeof text !== 'string') return text;
-  return text.replace(/https?:(?:\/\/)?[^\s"\\]+/gi, match => maskCredentialParams(match));
+  return text.replace(/https?:(?:\/\/)?[^\s"\\]+/gi, match =>
+    maskCredentialParams(match).replace(/\?%5Bredacted%5D=$/i, '?[redacted]'));
 }
 
 // 隐藏敏感信息的辅助函数

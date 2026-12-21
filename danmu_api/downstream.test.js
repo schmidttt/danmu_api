@@ -1,4 +1,5 @@
 // 下游差异回归：上游共用用例已迁入 tests/，这里只保留新增或增强的保护。
+import { withMockFetch } from './tests/helpers/context.js';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -71,7 +72,7 @@ import LeshiSource from "./sources/leshi.js";
 
 import XiguaSource from "./sources/xigua.js";
 
-import MaiduiduiSource from "./sources/maiduidui.js";
+import MaiduiduiSource from "./sources/maiduidui-web.js";
 
 import AiyifanSource from "./sources/aiyifan.js";
 
@@ -189,17 +190,6 @@ function mockHtmlResponse(html, url) {
     headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
     text: async () => html,
   };
-}
-
-async function withMockFetch(mockFetch, run) {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  try {
-    return await run();
-  } finally {
-    if (originalFetch === undefined) delete globalThis.fetch;
-    else globalThis.fetch = originalFetch;
-  }
 }
 
 function createSearchResult(anime) {
@@ -420,7 +410,7 @@ const comment = '标题警告‼️ 中文弹幕 😀 \uFFFD';
 
 const json = JSON.stringify({ count: 1, comments: [{ p: '1.00,1,16777215,[qiyi]', m: comment }] }, null, 2);
 
-const expected = { format: 'JSON', comments: [{ p: '1.00,1,16777215', m: comment }], errors: [] };
+const expected = { format: 'ddplay.json', comments: [{ p: '1.00,1,16777215', m: comment }], errors: [] };
 
 const assFixture = (events, styles = '', wrapStyle = 2) => `[Script Info]
 ScriptType: v4.00+
@@ -463,7 +453,7 @@ for (const [encoding, encode] of encodings) {
     const file = form.get('file');
     const uploadedBytes = Buffer.from(await file.arrayBuffer());
     assert.deepEqual(uploadedBytes, fileBytes);
-    assert.deepEqual(parseLocalDanmu(uploadedBytes, file.name), expected);
+    assert.deepEqual(await parseLocalDanmu(uploadedBytes, file.name), expected);
   });
 }
 
@@ -1015,7 +1005,7 @@ test('source registry preserves topology and enforces capability boundaries', as
   });
 
 test('upstream source compatibility fixes preserve the fork runtime', async () => {
-    assert.equal(Globals.VERSION, '1.22.3');
+    assert.equal(Globals.VERSION, '1.22.4');
 
     let maiduiduiRequestUrl;
     const maiduiduiResults = await withMockFetch(async (url) => {
