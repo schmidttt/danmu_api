@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import ServerMaiduiduiSource from '../sources/maiduidui.js';
 
 const root = new URL('../../', import.meta.url);
 const bundleFile = new URL('../../dist/logvar-danmu.js', import.meta.url);
@@ -41,7 +42,11 @@ async function loadRexRuntime(debug = false) {
   return context;
 }
 
-test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆堆签名协议', async () => {
+test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆堆签名协议', async t => {
+  // Compare against the independently tested Node implementation at the same clock value.
+  const fixedTime = 1795920308501;
+  t.mock.method(Date, 'now', () => fixedTime);
+  const expectedPayload = new ServerMaiduiduiSource().getWebSearchPayload('寻秦记');
   for (const debug of [false, true]) {
     const context = await loadRexRuntime(debug);
     const xigua = vm.runInContext('new XiguaSource()', context);
@@ -65,13 +70,13 @@ test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆�
     assert.equal((await xigua.search('大宋提刑官')).length, 0);
     assert.equal(requests, 2);
     requests = 0;
+    vm.runInContext(`Date.now = () => ${fixedTime}`, context);
     let statusCode = 200;
     context.Widget.http.post = async (url, body) => {
       requests++;
       assert.equal(url, 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew');
       const payload = JSON.parse(body);
-      const signature = createHash('md5').update(`time:${payload.time}|privateKey:8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28|data:keyWord=寻秦记&`).digest('hex');
-      assert.equal(payload.sign, signature);
+      assert.deepStrictEqual(payload, expectedPayload);
       return { statusCode, data: { msgType: 0, status: true, data: { searchResultList: [] } } };
     };
     assert.equal((await maiduidui.search('寻秦记')).length, 0);
@@ -120,13 +125,17 @@ test('Rex 运行时缺少 URLSearchParams 时 Forward 仍能完成解析与序�
   });
 });
 
-test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕全链路', async () => {
+test('Rex 搜狐宿主无 TextEncoder 时由 polyfill 完成签名搜索、中文分集和弹幕全链路', async () => {
   const context = await loadRexRuntime();
   const fixedTime = 1795920308501;
   vm.runInContext(`Date.now = () => ${fixedTime}; Math.random = () => 0.25;`, context);
-  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+  for (const name of ['TextEncoder', 'TextDecoder']) {
+    assert.equal(vm.runInContext(`typeof ${name}`, context), 'function');
+  }
+  for (const name of ['Buffer', 'fetch']) {
     assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
   }
+  assert.equal(vm.runInContext("new TextDecoder().decode(new TextEncoder().encode('中文🎬'))", context), '中文🎬');
   const requested = [];
   const hash = value => createHash('md5').update(value).digest('hex');
   context.Widget.http.get = async (url, options = {}) => {
@@ -168,7 +177,10 @@ test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕
   assert.equal(result.comments[0].m, '这么晚了，要去哪');
   assert.match(result.comments[0].p, /^28\.00,/);
   assert.deepEqual(requested, ['m.so.tv.sohu.com', 'pl.hd.sohu.com', 'tv.sohu.com', 'pl.hd.sohu.com', 'api.danmu.tv.sohu.com']);
-  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+  for (const name of ['TextEncoder', 'TextDecoder']) {
+    assert.equal(vm.runInContext(`typeof ${name}`, context), 'function');
+  }
+  for (const name of ['Buffer', 'fetch']) {
     assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
   }
 });

@@ -1,6 +1,7 @@
-import { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey } from './forward-widget.js';
+import { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey, redactForwardTraceValue } from './forward-widget.js';
 import { Globals } from '../danmu_api/configs/globals.js';
 import { SOURCE_REGISTRY, getSourceByKey } from '../danmu_api/sources/registry.js';
+import { findLocalDanmu } from '../danmu_api/utils/local-danmu-store.js';
 import { addAnime } from '../danmu_api/utils/cache-util.js';
 import { formatDanmuResponse } from '../danmu_api/utils/danmu-util.js';
 import { httpGet, httpPost } from './http-util.js';
@@ -20,6 +21,7 @@ import { simplized, traditionalized } from '../danmu_api/utils/zh-util.js';
 
 const exposed = {
   searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey,
+  findLocalDanmu, redactForwardTraceValue,
   Globals, SOURCE_REGISTRY, getSourceByKey, addAnime, formatDanmuResponse,
   httpGet, httpPost, hongguoNodeHttp, sourceLogContext,
   runWithHttpCache, httpCacheContext, httpGetWithStreamCheck, getPageTitle,
