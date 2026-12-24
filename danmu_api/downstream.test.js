@@ -122,7 +122,8 @@ import { previewJsContent } from './ui/js/preview.js';
 
 import { convertToAsciiSum } from "./utils/codec-util.js";
 
-import { buildGradientSampler, convertToDanmakuJson, handleDanmusLike, resolveGradientSkin, splitBlockedWords, parseBlockedWord } from "./utils/danmu-util.js";
+import { buildLiteProcessOptions } from "./utils/dan-any-lite-mapping.js";
+import { convertToDanmakuJson } from "./utils/danmu-util.js";
 
 import { Segment, SegmentListResponse } from "./models/dandan-model.js"
 
@@ -1005,7 +1006,7 @@ test('source registry preserves topology and enforces capability boundaries', as
   });
 
 test('upstream source compatibility fixes preserve the fork runtime', async () => {
-    assert.equal(Globals.VERSION, '1.22.4');
+    assert.equal(Globals.VERSION, '1.22.5');
 
     let maiduiduiRequestUrl;
     const maiduiduiResults = await withMockFetch(async (url) => {
@@ -1913,15 +1914,11 @@ test('auto match mapping table', async t => {
   });
 
 test('gradient color conversion is smooth, bounded, and preserves native color_v2', () => {
-    assert.equal(resolveGradientSkin(' BILIBILI '), '16478873,3389695');
-    assert.equal(resolveGradientSkin('rainbow'), '16711680,16753920,16776960,65280,65535,255,8388863');
-    assert.equal(resolveGradientSkin('16711680,255'), '16711680,255');
-
-    const sampler = buildGradientSampler('16711680,255');
-    assert.equal(sampler(0), 16711680);
-    assert.equal(sampler(0.5), 8388736);
-    assert.equal(sampler(1), 255);
-    assert.equal(buildGradientSampler('invalid'), null);
+    const gradient = gradientColors => buildLiteProcessOptions({convertColor: 'color', gradientColors});
+    assert.equal(gradient(' BILIBILI ').gradientSkin, 'bilibili');
+    assert.equal(gradient('rainbow').gradientSkin, 'rainbow');
+    assert.deepEqual(gradient('16711680,255').gradientColors, [16711680, 255]);
+    assert.equal(gradient('invalid').gradientColors, undefined);
 
     const baseEnv = {
       BLOCKED_WORDS: '',
