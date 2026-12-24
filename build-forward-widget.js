@@ -9,6 +9,9 @@ const customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf
 const liteProcessForwardContent = fs.readFileSync('forward/dan-any-process-fwd.js', 'utf8');
 
 const optionalModules = {
+  // This fork keeps the original HTTP binding private on Node. Expose that same binding
+  // to the Forward runtime without duplicating the transport or its state.
+  'danmu_api/sources/hongguo.js': fs.readFileSync('danmu_api/sources/hongguo.js', 'utf8') + '\nexport { hongguoNodeHttp };\n',
   'danmu_api/utils/dan-any-process.js': liteProcessForwardContent,
   'danmu_api/utils/dan-any.js': `
     export const danAnyFormats = [];

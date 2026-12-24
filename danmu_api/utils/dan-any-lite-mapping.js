@@ -133,11 +133,50 @@ function parseColorPool(raw) {
   return colors.length > 0 ? colors : [0xFFFFFF];
 }
 
+const GRADIENT_SKINS = {
+  'bilibili': '16478873,3389695',   // 粉→蓝（B站标准 #FB7299→#33B8FF）
+  'sweet': '16739211,10639871',     // 粉紫·甜美（#FF6B8B→#A259FF）
+  'cyber': '65415,6352895',         // 荧光绿→天青·电竞（#00FF87→#60EFFF）
+  'sunset': '16754470,16732754',    // 金橙→珊瑚·日落（#FFA726→#FF5252）
+  'ocean': '3027346,1835007',       // 深海蓝→浅蓝·海洋（#2E3192→#1BFFFF）
+  'mint': '4450683,3733975',        // 薄荷绿·清新（#43E97B→#38F9D7）
+  'rainbow': '16711680,16753920,16776960,65280,65535,255,8388863', // 彩虹七色
+};
+
+// Anchor each text to the first timestamp of its group. Lite otherwise chains
+// consecutive near matches and can merge unrelated bursts across the whole window.
+export function prepareLiteBatch(comments, envs, context) {
+  const records = toLiteRecords(comments);
+  const options = buildLiteProcessOptions(envs, context);
+  if (options.timePointToleranceMs && !options.groupBucketMs) {
+    const first = new Map();
+    records.sort((a, b) => a.positionMs - b.positionMs);
+    for (const record of records) {
+      const text = record.text.replace(/\s*×\d+$/, '');
+      const start = first.get(text);
+      if (start !== undefined && record.positionMs - start <= options.timePointToleranceMs) {
+        record.positionMs = start;
+      } else first.set(text, record.positionMs);
+    }
+    // Input is quantized to 10 ms. Only identical anchored points can merge now.
+    options.timePointToleranceMs = 1;
+  }
+  if (options.gradientSkin || options.gradientColors) {
+    const stops = options.gradientColors ?? GRADIENT_SKINS[options.gradientSkin].split(',').map(Number);
+    // Lite loops linearly. Mirror the stops so the last frame joins the first.
+    options.gradientColors = stops.concat(stops.slice(0, -1).reverse());
+    delete options.gradientSkin;
+  } else if (options.colorMode === 'palette') {
+    options.gradientChance = 0;
+  }
+  return { records, options };
+}
+
 export function buildLiteProcessOptions(envs, { isMultiSource = false } = {}) {
   const groupMinute = Number(envs.groupMinute ?? 0);
   const gradientRaw = String(envs.gradientColors ?? '');
   const gradientKey = gradientRaw.trim().toLowerCase();
-  const namedSkins = ['bilibili', 'sweet', 'cyber', 'sunset', 'ocean', 'mint', 'rainbow'];
+  const namedSkins = Object.keys(GRADIENT_SKINS);
   const gradientColors = gradientRaw.split(',').map(value => parseInt(value.trim(), 10))
     .filter(value => Number.isFinite(value) && value >= 0 && value <= 0xFFFFFF);
 

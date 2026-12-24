@@ -5,7 +5,7 @@ import { plugin as curationPlugin } from '@dan-uni/dan-any/lite/plugins/curation
 import {
   toLiteRecords,
   fromLiteRecords,
-  buildLiteProcessOptions,
+  prepareLiteBatch,
 } from './dan-any-lite-mapping.js';
 
 const liteClient = createLiteClient().use(detaoluPlugin).use(transformPlugin).use(curationPlugin);
@@ -34,8 +34,7 @@ export function alignSourcesLite(results, referenceIndex, options = {}) {
 
 export function processCommentsLite(comments, envs, context = {}) {
   if (!Array.isArray(comments) || comments.length === 0) return { comments, report: null };
-  const records = toLiteRecords(comments);
-  const options = buildLiteProcessOptions(envs, context);
+  const { records, options } = prepareLiteBatch(comments, envs, context);
   const { records: processed, report } = liteClient.process(
     records,
     options,
