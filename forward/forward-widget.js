@@ -1451,4 +1451,4 @@ async function getDanmuWithSegmentTime(params = {}) {
 }
 
 // 导出函数以供ForwardWidgets调用
-export { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime };
+export { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey, redactForwardTraceValue };

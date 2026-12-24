@@ -33,7 +33,7 @@ import LeshiSource from './leshi.js';
 import XiguaSource from './xigua.js';
 import MaiduiduiWebSource from './maiduidui-web.js';
 import AiyifanSource from './aiyifan.js';
-import HongguoSource from './hongguo.js';
+import HongguoSource from './hongguo-search.js';
 import AnimekoSource from './animeko.js';
 import LanercSource from './lanerc.js';
 import FiveDmSource from './5dm.js';
@@ -56,7 +56,7 @@ import LocalSource from './local.js';
 //                      (searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason) 的适配器；
 //                      未提供时默认调用 instance.handleAnimes(searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason)
 //                      新增源若 handleAnimes 签名标准（5 参），可不提供 handleAdapter
-const SOURCE_REGISTRY = [
+export const SOURCE_REGISTRY = [
   { key: '360',       logName: '360kan',  factory: () => new Kan360Source(), deps: [], displayName: '360 影视', aggregator: true },
   { key: 'vod',       logName: '',        factory: () => new VodSource(), deps: [], displayName: 'VOD 服务器', aggregator: true, extraSearchArgs: true,
     searchArgs: (queryTitle, preferAnimeId, preferSource) => [queryTitle, preferAnimeId, preferSource],

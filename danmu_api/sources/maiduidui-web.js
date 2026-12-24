@@ -2,7 +2,7 @@
 import MaiduiduiSource from './maiduidui.js';
 import { httpPost } from '../utils/http-util.js';
 import { log } from '../utils/log-util.js';
-import { waitForRequestDelay } from '../utils/request-budget-util.js';
+import { waitForRequestDelay, throwIfRequestCancelled } from '../utils/request-budget-util.js';
 
 // 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
 const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -10,10 +10,43 @@ const WEB_SEARCH_ORIGIN = "https://www.mddcloud.com.cn";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
 // 上游会在出口/时间窗内间歇性降级为 HTTP 200 + msgType=0 + 空 searchResultList，
-// 持续约数秒到十余秒后自行恢复。退避序列覆盖约 15s，兼顾首次响应速度与恢复概率。
-const SEARCH_EMPTY_RETRY_DELAYS_MS = [600, 1400, 3000, 5000, 5000];
+// 持续约数秒到十余秒后自行恢复。退避序列覆盖约 16s，兼顾首次响应速度与恢复概率。
+const SEARCH_EMPTY_RETRY_DELAYS_MS = [1000, 2500, 5000, 8000];
 // 单次搜索请求超时，避免退避重试期间被某个挂起连接拖住整个链路
 const SEARCH_REQUEST_TIMEOUT_MS = 8000;
+
+// Share the web rate limit across instances. Queued calls still observe the request budget.
+const MIN_INTERVAL_MS = 1500;
+const COOLDOWN_MS = 90000;
+let cooldownUntil = 0;
+let lastFinished = 0;
+let queue = Promise.resolve();
+
+function requestSearch(send) {
+  const request = queue.then(async () => {
+    throwIfRequestCancelled();
+    const now = Date.now();
+    if (now < cooldownUntil) return null;
+    const elapsed = now - lastFinished;
+    if (elapsed >= 0 && elapsed < MIN_INTERVAL_MS) await waitForRequestDelay(MIN_INTERVAL_MS - elapsed);
+    try {
+      const response = await send();
+      if ([403, 429].includes(Number(response?.statusCode ?? response?.status))) {
+        cooldownUntil = Date.now() + COOLDOWN_MS;
+        return null;
+      }
+      return response;
+    } catch (error) {
+      if (!/status: (403|429)\b/.test(error?.message)) throw error;
+      cooldownUntil = Date.now() + COOLDOWN_MS;
+      return null;
+    } finally {
+      lastFinished = Date.now();
+    }
+  });
+  queue = request.catch(() => {});
+  return request;
+}
 
 export default class MaiduiduiWebSource extends MaiduiduiSource {
   getWebSearchHeaders(keyword) {
@@ -40,10 +73,15 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
         if (attempt > 0) await waitForRequestDelay(SEARCH_EMPTY_RETRY_DELAYS_MS[attempt - 1]);
 
         requestCount = attempt + 1;
-        const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
+        const response = await requestSearch(() => httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
           headers: this.getWebSearchHeaders(keyword),
+          validStatusCodes: [403, 429, ...SEARCH_RETRY_STATUS_CODES],
           timeout: SEARCH_REQUEST_TIMEOUT_MS
-        });
+        }));
+        if (response === null) {
+          log("info", "[maiduidui] 网页搜索限流，暂停请求");
+          return [];
+        }
 
         const status = Number(response?.statusCode ?? response?.status ?? 200);
         if (attempt === 0 && SEARCH_RETRY_STATUS_CODES.includes(status)) {
