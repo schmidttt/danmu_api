@@ -965,10 +965,12 @@ test('source registry preserves topology and enforces capability boundaries', as
     const metas = getAllSourceMetas();
     const keys = metas.map(meta => meta.key);
     assert.equal(keys.length, 28);
+    const defaults = Globals.init({ LOG_LEVEL: 'error' });
     for (const key of ['dongmanguo', 'jcy']) {
       assert.equal(getSourceMetaByKey(key).canMerge, true);
       assert.equal(getSourceMetaByKey(key).canDirect, false);
-      assert.ok(!Globals.envs.sourceOrderArr.includes(key));
+      assert.ok(!defaults.sourceOrderArr.includes(key));
+      assert.ok(!defaults.sourceFallbackOrderArr.includes(key));
     }
     assert.equal(new Set(keys).size, keys.length);
     assert.deepEqual(
@@ -1011,7 +1013,7 @@ test('source registry preserves topology and enforces capability boundaries', as
   });
 
 test('upstream source compatibility fixes preserve the fork runtime', async () => {
-    assert.equal(Globals.VERSION, '1.22.5');
+    assert.equal(Globals.VERSION, '1.23.0');
 
     let maiduiduiRequestUrl;
     const maiduiduiResults = await withMockFetch(async (url) => {

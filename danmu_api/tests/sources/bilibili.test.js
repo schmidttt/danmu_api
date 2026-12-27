@@ -76,6 +76,27 @@ test('BilibiliSource should return the original short link when the request fail
   });
 });
 
+test('B 站反序列化分片只向受信端点附加登录信息且不允许跳转', async () => {
+  Globals.init({ BILIBILI_ACCESS_KEY: 'test-access', BILIBILI_COOKIE: 'test-cookie' });
+  const source = new BilibiliSource();
+  const calls = [];
+  try {
+    await withMockFetch(async (url, options) => {
+      calls.push({ url: new URL(String(url)), redirect: options.redirect });
+      return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => new ArrayBuffer(0) };
+    }, async () => {
+      const path = '/x/v2/dm/list/seg.so?oid=123&segment_index=1';
+      await assert.rejects(source.getEpisodeSegmentDanmu({ channel: 'app', url: 'https://example.invalid' + path }), /无效的分片地址/);
+      await source.getEpisodeSegmentDanmu({ channel: 'app', url: 'https://api.bilibili.com' + path });
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url.searchParams.get('access_key'), 'test-access');
+    assert.equal(calls[0].redirect, 'manual');
+  } finally {
+    Globals.init({});
+  }
+});
+
 test('BilibiliSource should request danmaku segments with a modern browser UA and referer', async () => {
   Globals.init({});
   const source = new BilibiliSource();

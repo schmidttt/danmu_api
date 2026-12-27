@@ -1529,17 +1529,25 @@ export default class BilibiliSource extends BaseSource {
 
     const ctx = bilibiliSegmentContext.get(segment);
     if (!ctx) {
-      const rawUrl = segment.url.split('#')[0];
+      // Serialized segments have no in-memory context. Only send account data to the
+      // two HTTPS segment endpoints used by this source, without following redirects.
+      const path = segment.channel === 'app' ? '/x/v2/dm/list/seg.so' : '/x/v2/dm/web/seg.so';
+      if (urlObj.origin !== 'https://api.bilibili.com' || urlObj.pathname !== path ||
+          urlObj.username || urlObj.password) {
+        throw new Error('[bilibili] 无效的分片地址');
+      }
+      const params = new URLSearchParams(urlObj.search);
+      params.delete('access_key');
       const appAccessKey = segment.channel === 'app' ? String(globals.bilibiliAccessKey || '').trim() : '';
-      const requestUrl = appAccessKey
-        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}access_key=${encodeURIComponent(appAccessKey)}`
-        : rawUrl;
+      if (appAccessKey) params.set('access_key', appAccessKey);
+      const requestUrl = `https://api.bilibili.com${path}?${params.toString()}`;
       const response = await httpGet(requestUrl, {
         headers: {
           "User-Agent": BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
+        allow_redirects: false,
         base64Data: true,
         retries: 1,
       });
@@ -1561,6 +1569,7 @@ export default class BilibiliSource extends BaseSource {
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie,
         },
+        allow_redirects: false,
         base64Data: true,
         retries: 1,
       });
