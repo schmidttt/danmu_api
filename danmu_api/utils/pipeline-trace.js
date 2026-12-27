@@ -484,7 +484,7 @@ function appendDetail(base, detail) {
 
 // 弹幕地址查询串中的凭据类参数在登记前替换为掩码；名单与请求路径的查询串遮罩共用同一套语义
 const TRACE_CREDENTIAL_PARAMS = new Set([
-  'token', 'admintoken', 'accesstoken', 'refreshtoken', 'apikey', 'key',
+  'token', 'admintoken', 'accesstoken', 'accesskey', 'refreshtoken', 'apikey', 'key',
   'secret', 'password', 'passwd', 'auth', 'authorization', 'sign', 'signature', 'sig',
 ]);
 

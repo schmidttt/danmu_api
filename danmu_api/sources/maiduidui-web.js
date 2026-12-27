@@ -1,5 +1,7 @@
 // Keep the existing app transport and apply the upstream web search policy independently.
 import MaiduiduiSource from './maiduidui.js';
+import { globals } from '../configs/globals.js';
+import { runChannelFallback, parseSourceChannels } from '../utils/source-channels.js';
 import { httpPost } from '../utils/http-util.js';
 import { log } from '../utils/log-util.js';
 import { waitForRequestDelay, throwIfRequestCancelled } from '../utils/request-budget-util.js';
@@ -58,11 +60,56 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
       "Origin": WEB_SEARCH_ORIGIN,
       "Pragma": "no-cache",
       "Referer": `${WEB_SEARCH_ORIGIN}/search?q=${encodeURIComponent(keyword)}`,
-      "User-Agent": WEB_SEARCH_USER_AGENT
+      "User-Agent": WEB_SEARCH_USER_AGENT,
     };
   }
 
+  mapSearchItems(vodList, animes) {
+    for (const vodItem of Array.isArray(vodList) ? vodList : []) {
+      if (!vodItem?.name || !vodItem?.uuid) continue;
+      if (typeof vodItem.vodType !== "number"
+        && (typeof vodItem.vodType !== "string" || !vodItem.vodType.trim())) continue;
+      const vodType = Number(vodItem.vodType);
+      // 仅保留映射表中的正剧、电影和综艺；未收录的类型（如短视频/花絮 3）直接过滤。
+      if (!Number.isInteger(vodType) || !Object.prototype.hasOwnProperty.call(MaiduiduiSource.VOD_TYPE_MAP, vodType)) continue;
+      animes.push({
+        name: vodItem.name,
+        type: MaiduiduiSource.VOD_TYPE_MAP[vodType],
+        year: vodItem.yearName || null,
+        img: vodItem.downImage,
+        url: vodItem.uuid
+      });
+    }
+    return animes;
+  }
+
+  async searchNative(keyword) {
+    throwIfRequestCancelled();
+    const path = "/searchApi/search/getAllSearchResult4820.action";
+    const response = await httpPost(this.domain + path, JSON.stringify(this.getPlayload(path, { keyWord: keyword })), {
+      headers: this.headers, timeout: SEARCH_REQUEST_TIMEOUT_MS, allow_redirects: false, retries: 0,
+    });
+    const data = typeof response?.data === 'string' ? JSON.parse(response.data) : response?.data;
+    if (Number(data?.msgType) !== 0 || !Array.isArray(data.data)) return null;
+    const results = [];
+    for (const group of data.data) this.mapSearchItems(group?.vodList, results);
+    return results.length ? results : null;
+  }
+
   async search(keyword) {
+    // Keep web-only search on existing deployments until an explicit channel order is set.
+    if (!parseSourceChannels(globals.sourceChannels).maiduidui) return this.searchWeb(keyword);
+    const { result } = await runChannelFallback('maiduidui', {
+      app: () => this.searchNative(keyword),
+      web: async () => {
+        const matches = await this.searchWeb(keyword);
+        return matches.length ? matches : null;
+      },
+    });
+    return result || [];
+  }
+
+  async searchWeb(keyword) {
     try {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
@@ -75,6 +122,7 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
         requestCount = attempt + 1;
         const response = await requestSearch(() => httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
           headers: this.getWebSearchHeaders(keyword),
+          allow_redirects: false,
           validStatusCodes: [403, 429, ...SEARCH_RETRY_STATUS_CODES],
           timeout: SEARCH_REQUEST_TIMEOUT_MS
         }));
@@ -115,30 +163,7 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
       }
 
       const animes = [];
-      const typeList = data.data.searchResultList;
-      for (const typeItem of typeList) {
-        const vodList = Array.isArray(typeItem?.resultData) ? typeItem.resultData : [];
-        for (const vodItem of vodList) {
-          if (!vodItem?.name || !vodItem?.uuid) continue;
-
-          if (typeof vodItem.vodType !== "number"
-            && (typeof vodItem.vodType !== "string" || !vodItem.vodType.trim())) continue;
-          const vodType = Number(vodItem.vodType);
-          // 仅保留映射表中的正剧、电影和综艺；未收录的类型（如短视频/花絮 3）直接过滤。
-          if (!Number.isInteger(vodType) || !Object.prototype.hasOwnProperty.call(MaiduiduiSource.VOD_TYPE_MAP, vodType)) continue;
-
-          // materialName 是题材标签（如“警匪”“奇幻”），资源类型统一由 vodType 映射。
-          const typeName = MaiduiduiSource.VOD_TYPE_MAP[vodType];
-
-          animes.push({
-            name: vodItem.name,
-            type: typeName,
-            year: vodItem.yearName || null,
-            img: vodItem.downImage,
-            url: vodItem.uuid
-          });
-        }
-      }
+      for (const item of data.data.searchResultList) this.mapSearchItems(item?.resultData, animes);
 
       const retryNote = requestCount > 1 ? `（空结果重试 ${requestCount - 1} 次后恢复）` : "";
       log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果${retryNote}`);

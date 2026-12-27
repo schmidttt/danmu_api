@@ -34,6 +34,8 @@ import XiguaSource from './xigua.js';
 import MaiduiduiWebSource from './maiduidui-web.js';
 import AiyifanSource from './aiyifan.js';
 import HongguoSource from './hongguo-search.js';
+import DongmanguoSource from './dongmanguo.js';
+import JcySource from './jcy.js';
 import AnimekoSource from './animeko.js';
 import LanercSource from './lanerc.js';
 import FiveDmSource from './5dm.js';
@@ -91,6 +93,8 @@ export const SOURCE_REGISTRY = [
   { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiWebSource(), deps: [], canMerge: true, displayName: '埋堆堆' },
   { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], canMerge: true, displayName: '爱壹帆' },
   { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], canMerge: true, canDirect: true, displayName: '红果短剧' },
+  { key: 'dongmanguo', logName: '',       factory: () => new DongmanguoSource(), deps: [], canMerge: true, displayName: '动漫共和国' },
+  { key: 'jcy',       logName: '',        factory: () => new JcySource(), deps: [], canMerge: true, displayName: '囧次元' },
   { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Animeko' },
   { key: 'lanerc',    logName: '',        factory: () => new LanercSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Lanerc' },
   { key: '5dm',       logName: '',        factory: () => new FiveDmSource(), deps: [], canMerge: true, canDirect: true, displayName: '5dm' },

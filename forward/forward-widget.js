@@ -556,7 +556,7 @@ const FORWARD_TRACE_BATCH_SIZE = 20;
 let forwardDebugContext = null;
 
 function redactForwardTraceValue(value, key = '', depth = 0, seen = []) {
-  if (/(cookie|token|api.?key|authorization|password|secret|debugEndpoint|dandanplayAccount|user.?name)/i.test(key)) {
+  if (/(cookie|token|api.?key|access.?key|authorization|password|secret|debugEndpoint|dandanplayAccount|user.?name)/i.test(key)) {
     return value ? '[REDACTED]' : value;
   }
   if (typeof value === 'string') {
@@ -633,7 +633,7 @@ function buildForwardTraceUrl(debugEndpoint) {
 
 function redactForwardRequestUrl(url) {
   return String(url || '').replace(
-    /([?&](?:token|access_token|api_?key|key|signature|x-signature|authorization)=)[^&]*/gi,
+    /([?&](?:token|access_token|access[_-]?key|api_?key|key|signature|x-signature|authorization)=)[^&]*/gi,
     '$1[REDACTED]'
   );
 }

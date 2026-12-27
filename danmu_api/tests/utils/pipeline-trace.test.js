@@ -347,6 +347,11 @@ test('maskCredentialParams 遮蔽地址查询串中的凭据参数', async () =>
   assert.match(masked, /episode=3/, '非凭据参数应保留');
   assert.match(masked, /^https:\/\/example\.com\/d/, '路径应保留');
   // 无查询串的地址原样返回
+  for (const key of ['access_key', 'Access-Key', 'accessKey']) {
+    const maskedUrl = maskCredentialParams('https://example.com/segment?' + key + '=abc%2B123&oid=1');
+    assert.equal(new URL(maskedUrl).searchParams.get(key), '***');
+    assert.equal(new URL(maskedUrl).searchParams.get('oid'), '1');
+  }
   assert.equal(maskCredentialParams('https://example.com/page'), 'https://example.com/page');
 });
 
