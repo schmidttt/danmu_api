@@ -964,7 +964,12 @@ test('source registry preserves topology and enforces capability boundaries', as
 
     const metas = getAllSourceMetas();
     const keys = metas.map(meta => meta.key);
-    assert.equal(keys.length, 26);
+    assert.equal(keys.length, 28);
+    for (const key of ['dongmanguo', 'jcy']) {
+      assert.equal(getSourceMetaByKey(key).canMerge, true);
+      assert.equal(getSourceMetaByKey(key).canDirect, false);
+      assert.ok(!Globals.envs.sourceOrderArr.includes(key));
+    }
     assert.equal(new Set(keys).size, keys.length);
     assert.deepEqual(
       metas.filter(meta => meta.canSearch && meta.canHandle).map(meta => meta.key).sort(),
