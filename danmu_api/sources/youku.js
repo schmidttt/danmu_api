@@ -10,33 +10,8 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
 import { assertDanAnyChannelConformity } from '../utils/dan-any.js';
 
-export async function mapWithConcurrency(items, concurrency, mapper) {
-  const values = Array.isArray(items) ? items : [];
-  if (values.length === 0) return [];
-
-  const limit = Math.min(Math.max(Number(concurrency) || 1, 1), values.length);
-  const results = new Array(values.length);
-  let nextIndex = 0;
-
-  const worker = async () => {
-    while (true) {
-      const currentIndex = nextIndex++;
-      if (currentIndex >= values.length) return;
-
-      try {
-        results[currentIndex] = {
-          status: 'fulfilled',
-          value: await mapper(values[currentIndex], currentIndex)
-        };
-      } catch (reason) {
-        results[currentIndex] = { status: 'rejected', reason };
-      }
-    }
-  };
-
-  await Promise.all(Array.from({ length: limit }, () => worker()));
-  return results;
-}
+import { mapWithConcurrency } from '../compat/segment-scheduler.js';
+export { mapWithConcurrency };
 
 function readHeader(headers, name) {
   if (!headers) return null;

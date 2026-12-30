@@ -2,6 +2,7 @@
  * 环境变量管理模块
  * 提供获取和设置环境变量的函数，支持 Cloudflare Workers 和 Node.js
  */
+import { readSourceOrder } from '../compat/source-policy.js';
 import { danAnyFormats } from '../utils/dan-any.js';
 import { parseOffsetRules } from '../utils/offset-util.js';
 import { parseAutoMatchMappingRules } from '../utils/auto-match-mapping-util.js';
@@ -231,37 +232,11 @@ export class Envs {
    * @returns {Array} 源排序数组
    */
   static resolveSourceOrder() {
-    let sourceOrder = this.get('SOURCE_ORDER', 'tencent,iqiyi,youku,imgo,bilibili,migu', 'string');
-
-    const orderArr = sourceOrder
-      .split(',')
-      .map(s => s.trim())
-      .filter(s => this.ALLOWED_SOURCES.includes(s));
-
-    this.accessedEnvVars.set('SOURCE_ORDER', orderArr);
-
-    return orderArr.length > 0 ? orderArr : ['tencent', 'iqiyi', 'youku', 'imgo', 'bilibili', 'migu'];
+    return readSourceOrder(this);
   }
 
-  /**
-   * 解析搜索兜底源。运行时会自动移除已在 SOURCE_ORDER 中执行过的源，
-   * 因而既兼容新版主流平台默认值，也兼容旧部署显式配置的传统聚合源顺序。
-   * @returns {Array} 搜索兜底源数组
-   */
   static resolveSourceFallbackOrder() {
-    const fallbackOrder = this.get(
-      'SOURCE_FALLBACK_ORDER',
-      'tencent,iqiyi,youku,imgo,bilibili,migu,360,douban,renren,hanjutv',
-      'string'
-    );
-
-    const orderArr = fallbackOrder
-      .split(',')
-      .map(s => s.trim())
-      .filter(s => this.ALLOWED_SOURCES.includes(s));
-
-    this.accessedEnvVars.set('SOURCE_FALLBACK_ORDER', orderArr);
-    return orderArr;
+    return readSourceOrder(this, true);
   }
 
   /**

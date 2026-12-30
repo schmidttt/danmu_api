@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
 
 permissions:
+  statuses: read
   actions: write
   contents: write
   pull-requests: write
 
 concurrency:
   group: fork-sync-${{ github.repository }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   UPSTREAM_REPO: huangxd-/danmu_api
@@ -24,7 +25,7 @@ jobs:
     name: Propose upstream sync
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: github.event.repository.fork
+    if: github.event.repository.fork && github.ref == 'refs/heads/main'
 
     steps:
       - name: Checkout target repository
@@ -32,6 +33,11 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
 
       - name: Configure Git
         run: |
@@ -43,7 +49,7 @@ jobs:
           set -euo pipefail
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || \
             git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --prune upstream "${UPSTREAM_BRANCH}"
+          git fetch --no-tags upstream "refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
 
       - name: Check for upstream changes
         id: updates
@@ -51,7 +57,8 @@ jobs:
           set -euo pipefail
           upstream_ref="upstream/${UPSTREAM_BRANCH}"
 
-          if git merge-base --is-ancestor "${upstream_ref}" origin/main; then
+          base_sha="$(git merge-base origin/main "${upstream_ref}")"
+          if [[ "$(git rev-parse "${upstream_ref}")" == "${base_sha}" ]]; then
             echo "has_changes=false" >> "${GITHUB_OUTPUT}"
             echo "No upstream changes need to be proposed."
             exit 0
@@ -59,7 +66,6 @@ jobs:
 
           upstream_sha="$(git rev-parse "${upstream_ref}")"
           upstream_short_sha="${upstream_sha:0:12}"
-          base_sha="$(git merge-base origin/main "${upstream_ref}")"
           sync_branch="${SYNC_BRANCH_PREFIX}${upstream_short_sha}"
 
           {
@@ -94,79 +100,34 @@ jobs:
             echo "exists=false" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Prepare upstream integration branch
+      - name: Prepare integration from trusted main without checking out upstream code
         id: merge
         if: steps.updates.outputs.has_changes == 'true' && steps.existing.outputs.exists != 'true'
         env:
-          SYNC_BRANCH: ${{ steps.updates.outputs.sync_branch }}
-        run: |
-          set -euo pipefail
-          git switch -C "${SYNC_BRANCH}" origin/main
-
-          if git merge --no-edit --no-ff "upstream/${UPSTREAM_BRANCH}"; then
-            {
-              echo "conflict=false"
-              echo "head_sha=$(git rev-parse HEAD)"
-            } >> "${GITHUB_OUTPUT}"
-          else
-            conflict_files="$(git diff --name-only --diff-filter=U)"
-            git merge --abort
-            echo "conflict=true" >> "${GITHUB_OUTPUT}"
-            {
-              echo "files<<EOF"
-              printf '%s\n' "${conflict_files}"
-              echo "EOF"
-            } >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Report upstream conflicts (production unchanged)
-        if: steps.updates.outputs.has_changes == 'true' && steps.merge.outputs.conflict == 'true'
-        env:
-          BASE_SHA: ${{ steps.updates.outputs.base_sha }}
           UPSTREAM_SHA: ${{ steps.updates.outputs.upstream_sha }}
-          SYNC_BRANCH: ${{ steps.updates.outputs.sync_branch }}
-          CONFLICT_FILES: ${{ steps.merge.outputs.files }}
-        run: |
-          conflict_count="$(printf '%s\n' "${CONFLICT_FILES}" | sed '/^$/d' | wc -l | tr -d ' ')"
-          {
-            echo "## 上游更新需要人工解决合并冲突，生产未受影响"
-            echo
-            echo "自动合并检测到 ${conflict_count} 个冲突文件，已中止合并。候选分支未推送，生产 main 未修改，也未触发正式部署。"
-            echo
-            echo "- 已合入的上游基线：\`${BASE_SHA}\`"
-            echo "- 本次上游提交：\`${UPSTREAM_SHA}\`"
-            echo "- 建议集成分支：\`${SYNC_BRANCH}\`"
-            echo "- [查看完整上游差异](https://github.com/${UPSTREAM_REPO}/compare/${BASE_SHA}...${UPSTREAM_SHA})"
-            echo
-            echo "### 冲突文件"
-            echo
-            echo '~~~text'
-            printf '%s\n' "${CONFLICT_FILES}"
-            echo '~~~'
-            echo
-            echo "### 后续处理"
-            echo "在临时分支合并完整上游，按 DOWNSTREAM_PATCHES.md 复核保护和冲突，创建 Draft PR，完成 Test、原生 Docker 和 Preview 验收后再上线。"
-            echo
-            echo "上线后在最新 main 手动运行本流程，确认无更新成功；不要直接重跑旧提交，也不要强推或重置生产 main。"
-          } >> "${GITHUB_STEP_SUMMARY}"
+        run: node scripts/sync/cli.mjs origin/main "$UPSTREAM_SHA" --prepare
 
-          echo "::error title=上游同步冲突，生产未受影响::${conflict_count} 个文件需人工合并。已停止推送和部署；请查看本次运行摘要中的冲突清单、上游差异及处理步骤。"
+      - name: Stop before pushing unresolved changes
+        if: steps.merge.outputs.state == 'review'
+        env:
+          REMAINING: ${{ steps.merge.outputs.remaining }}
+        run: |
+          echo "::error title=需要复核上游变更::还有 ${REMAINING} 个文件需要复核，详见摘要。未推送分支。"
           exit 1
 
-      - name: Push automation branch
-        if: steps.updates.outputs.has_changes == 'true' && steps.existing.outputs.exists != 'true' && steps.merge.outputs.conflict == 'false'
+      - name: Push new candidate without overwriting existing work
+        if: steps.merge.outputs.state == 'draft'
         env:
           SYNC_BRANCH: ${{ steps.updates.outputs.sync_branch }}
+          HEAD_SHA: ${{ steps.merge.outputs.head_sha }}
         run: |
           set -euo pipefail
-          git fetch origin \
-            "refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}" || true
-          git push --force-with-lease origin \
-            "HEAD:refs/heads/${SYNC_BRANCH}"
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+          git push --force-with-lease="refs/heads/${SYNC_BRANCH}:" origin "${HEAD_SHA}:refs/heads/${SYNC_BRANCH}"
 
       - name: Create Draft upstream integration pull request
         id: pull_request
-        if: steps.updates.outputs.has_changes == 'true' && steps.existing.outputs.exists != 'true' && steps.merge.outputs.conflict == 'false'
+        if: steps.merge.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_SHA: ${{ steps.updates.outputs.base_sha }}
@@ -180,13 +141,13 @@ jobs:
 
           git log \
             --format='- %h %s' \
-            "${BASE_SHA}..upstream/${UPSTREAM_BRANCH}" \
+            "${BASE_SHA}..${UPSTREAM_SHA}" \
             > "${commits_file}"
 
           {
-            echo "@${GITHUB_REPOSITORY_OWNER}"
+            cat "${RUNNER_TEMP}/upstream-report.md"
             echo
-            echo "This Draft PR contains the complete upstream change set since the last integrated upstream commit."
+            echo "This draft keeps upstream ancestry. See the compatibility decisions above and verify all changed paths before release."
             echo
             echo "- Upstream repository: \`${UPSTREAM_REPO}\`"
             echo "- Previous upstream base: \`${BASE_SHA}\`"
@@ -230,6 +191,7 @@ jobs:
           HEAD_SHA: ${{ steps.merge.outputs.head_sha }}
         run: |
           set -euo pipefail
+          test "$(git ls-remote --exit-code origin "refs/heads/${SYNC_BRANCH}" | cut -f1)" = "${HEAD_SHA}"
           workflows=(test.yml docker-image.yml)
           declare -A run_ids
 
@@ -269,10 +231,18 @@ jobs:
               --exit-status
           done
 
+          test "$(git ls-remote --exit-code origin "refs/heads/${SYNC_BRANCH}" | cut -f1)" = "${HEAD_SHA}"
           {
             echo "test_run_id=${run_ids[test.yml]}"
             echo "docker_run_id=${run_ids[docker-image.yml]}"
           } >> "${GITHUB_OUTPUT}"
+
+      - name: Check Vercel status for this exact candidate
+        if: steps.pull_request.outputs.url != '' && steps.validation.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.merge.outputs.head_sha }}
+        run: node scripts/sync/preview.mjs
 
       - name: Record successful proposal
         if: steps.pull_request.outputs.url != '' && steps.validation.outcome == 'success'
@@ -317,7 +287,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Report unexpected workflow failure
-        if: failure() && steps.merge.outputs.conflict != 'true'
+        if: failure() && steps.merge.outputs.state != 'review'
         continue-on-error: true
         run: |
           {

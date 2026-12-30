@@ -964,7 +964,11 @@ test('source registry preserves topology and enforces capability boundaries', as
 
     const metas = getAllSourceMetas();
     const keys = metas.map(meta => meta.key);
-    assert.equal(keys.length, 28);
+    // The fork must retain all supported sources. New upstream sources are additive.
+    for (const key of ('360 vod tmdb douban renren hanjutv bahamut dandan custom tencent iqiyi imgo bilibili ' +
+      'migu youku sohu leshi xigua maiduidui aiyifan hongguo dongmanguo jcy animeko lanerc 5dm local other').split(' ')) {
+      assert.ok(keys.includes(key), 'Missing source: ' + key);
+    }
     const defaults = Globals.init({ LOG_LEVEL: 'error' });
     for (const key of ['dongmanguo', 'jcy']) {
       assert.equal(getSourceMetaByKey(key).canMerge, true);
@@ -1013,7 +1017,9 @@ test('source registry preserves topology and enforces capability boundaries', as
   });
 
 test('upstream source compatibility fixes preserve the fork runtime', async () => {
-    assert.equal(Globals.VERSION, '1.23.0');
+    assert.match(Globals.VERSION, /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/);
+    const [major, minor] = Globals.VERSION.split('.').map(Number);
+    assert.ok(major > 1 || (major === 1 && minor >= 23), 'upstream baseline must be at least 1.23');
 
     let maiduiduiRequestUrl;
     const maiduiduiResults = await withMockFetch(async (url) => {
