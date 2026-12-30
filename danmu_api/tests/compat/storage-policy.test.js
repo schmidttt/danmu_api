@@ -10,7 +10,7 @@ const node = { deployPlatform: 'node', localCacheValid: true, localRedisValid: t
 test('查询、追踪和收藏按旧键独立写入，文件与 Redis 收藏键保持兼容', () => {
   assert.deepEqual(queryCacheKeys, ['animes', 'episodeIds', 'episodeNum', 'reqRecords', 'lastSelectMap', 'todayReqNum', 'pipelineTraces']);
   assert.deepEqual(snapshotTargets(node, 'favorites'), [
-    { backend: 'file', keys: ['favoritesCache'] }, { backend: 'upstash', keys: ['favoriteCache'] },
+    { backend: 'file', keys: ['animes', 'episodeIds', 'episodeNum', 'favoritesCache'] }, { backend: 'upstash', keys: ['animes', 'episodeIds', 'episodeNum', 'favoriteCache'] },
   ]);
   for (const group of ['search', 'trace', 'preference']) {
     const targets = snapshotTargets(node, group);
@@ -36,7 +36,7 @@ test('无凭据、Forward、禁用文件缓存时不向可选后端发送请求'
 test('Loon 走本机快照桥，云端只使用配置完整且已连通的 Upstash', () => {
   const loon = { deployPlatform: 'loon', redisValid: true };
   assert.equal(storageCapabilities(loon).favorites, true);
-  assert.deepEqual(snapshotTargets(loon, 'favorites'), [{ backend: 'upstash', keys: ['favoriteCache'] }]);
+  assert.deepEqual(snapshotTargets(loon, 'favorites'), [{ backend: 'upstash', keys: ['animes', 'episodeIds', 'episodeNum', 'favoriteCache'] }]);
   assert.equal(storageCapabilities(loon).comments.upstash, false);
   const cloud = { ...node, deployPlatform: 'vercel' };
   assert.deepEqual(snapshotTargets(cloud, 'search').map(t => t.backend), ['upstash']);
@@ -75,4 +75,13 @@ test('晚到的 Lite、少量结果和过期转换不能覆盖新 Full 及对应
   assert.equal(getFormattedCommentCache(key, 'xml'), null);
   Globals.commentCache.get(key).timestamp = 0;
   assert.ok(setCommentCache(key, full, { tier: 'lite' }));
+});
+
+test('Node 已恢复的文件索引保留请求快照能力，云端未初始化时不能新建文件写入', () => {
+  const state = { deployPlatform: 'cloudflare', localCacheValid: true, queryCacheInitialized: true, queryCacheWritable: { file: true } };
+  assert.deepEqual(snapshotTargets(state, 'trace'), [{ backend: 'file', keys: ['reqRecords', 'todayReqNum', 'pipelineTraces'] }]);
+  assert.equal(storageCapabilities(state).comments.file, false);
+  for (const patch of [{ queryCacheInitialized: false }, { queryCacheWritable: {} }, { localCacheEnabled: false }, { deployPlatform: 'forward' }]) {
+    assert.deepEqual(snapshotTargets({ ...state, ...patch }, 'trace'), []);
+  }
 });

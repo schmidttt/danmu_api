@@ -9,7 +9,7 @@ const input = { main, upstream, head, repository: repo, branch: 'automation/upst
   number: '17', testId: '18', dockerId: '19' };
 const owner = { full_name: repo };
 const creator = { login: 'vercel[bot]' };
-const url = n => 'https://danmu-api-abcdef00' + n + '-genn3.vercel.app';
+const url = n => 'https://danmu-abcdef00' + n + '-genn3.vercel.app';
 const version = { version: '1.23.0' };
 const diff = ':100644 100644 ' + main + ' ' + head + ' M\0docs/guide.md\0';
 const git = args => ({ 'rev-parse': main, show: main + ' ' + upstream, diff })[args[0]];
@@ -89,7 +89,7 @@ test('reject stale heads, wrong job provenance, partial matrices and missing dep
 });
 
 test('foreign deployments, aliases and wrong environments are rejected before probing', async () => {
-  for (const patch of [{ environment_url: url(1) + '.example.net' }, { environment_url: 'https://danmu-api-git-main-genn3.vercel.app' },
+  for (const patch of [{ environment_url: 'https://danmu-api-abcdef001-genn3.vercel.app' }, { environment_url: url(1) + '.example.net' }, { environment_url: 'https://danmu-api-git-main-genn3.vercel.app' },
     { creator: { login: 'other' } }, { state: 'pending' }, { deployment_url: 'https://api.github.com/repos/other' }]) {
     const map = responses();
     Object.assign(map.get(repo + '/deployments/1/statuses?per_page=1')[0], patch);

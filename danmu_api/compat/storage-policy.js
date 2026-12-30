@@ -11,12 +11,17 @@ export function storageCapabilities(state) {
   const node = state.deployPlatform === 'node';
   const loon = state.deployPlatform === 'loon';
   const forward = state.deployPlatform === 'forward';
-  const file = node && state.localCacheEnabled !== false && state.localCacheValid === true;
+  const diskReady = state.localCacheEnabled !== false && state.localCacheValid === true;
+  const file = node && diskReady;
+  // A Node host may run a request with a serverless lifecycle. Keep its previously
+  // restored snapshot writer, but never enable a new filesystem or comment backend.
+  const restoredFile = !forward && !loon && diskReady && state.queryCacheInitialized === true
+    && state.queryCacheWritable?.file === true;
   const localRedis = node && state.localRedisValid === true && Boolean(state.localRedisUrl);
   const upstash = !forward && !loon && state.redisValid === true && Boolean(state.redisUrl && state.redisToken);
   const remote = upstash || (loon && state.redisValid === true);
   return {
-    snapshots: { file, upstash: remote, localRedis },
+    snapshots: { file: file || restoredFile, upstash: remote, localRedis },
     favorites: node || remote,
     comments: { file, localRedis, upstash },
   };
@@ -29,7 +34,11 @@ export function snapshotTargets(state, group) {
   const targets = [];
   for (const backend of Object.keys(snapshots)) {
     if (!snapshots[backend] || (favorites && backend === 'localRedis')) continue;
-    const keys = favorites ? [backend === 'file' ? 'favoritesCache' : 'favoriteCache'] : [...groups[group]];
+    // A favorite can introduce new playable IDs, even when an existing favorite
+    // file is read-only. Adapters independently check each group's write guard.
+    const keys = favorites
+      ? [...indexKeys, backend === 'file' ? 'favoritesCache' : 'favoriteCache']
+      : [...groups[group]];
     targets.push({ backend, keys });
   }
   return targets;

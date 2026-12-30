@@ -1,4 +1,4 @@
-import { snapshotTargets } from './compat/storage-policy.js';
+import { snapshotTargets, retainUntilSettled } from './compat/storage-policy.js';
 import { Globals } from './configs/globals.js';
 import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
@@ -836,9 +836,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
       finishTrace(trace, retained);
       // 异常同样要落盘；边缘/Serverless 可能在响应后冻结 timer，优先注册 waitUntil
       if (retained && SERVERLESS_PLATFORMS.has(deployPlatform)) {
-        const pending = flushTracePersistence();
-        if (typeof lifecycleContext?.waitUntil === 'function') lifecycleContext.waitUntil(pending);
-        else await pending;
+        await retainUntilSettled(lifecycleContext, flushTracePersistence());
       }
     }
   }));

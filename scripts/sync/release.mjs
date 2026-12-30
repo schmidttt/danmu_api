@@ -4,7 +4,7 @@ import { previewStatus } from './preview.mjs';
 export const repo = 'schmidttt/danmu_api';
 export const upstreamRepo = 'huangxd-/danmu_api';
 export const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const deploymentUrl = /^https:\/\/danmu-api-[a-z0-9]{9,12}-genn3\.vercel\.app\/?$/;
+const deploymentUrl = /^https:\/\/danmu-[a-z0-9]{9}-genn3\.vercel\.app\/?$/;
 const byVercel = obj => obj?.creator?.login === 'vercel[bot]';
 
 // Check both add/modify and file modes. Never include incoming paths in log commands.
