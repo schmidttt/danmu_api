@@ -22,11 +22,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
+      - name: Exercise the integration planner and downstream policies
+        run: node --test scripts/sync/*.test.mjs
+      - name: Replay fork integrations on real Git history
+        if: github.repository == 'schmidttt/danmu_api'
+        run: node scripts/sync/replay.mjs
       - name: Install dependencies
         run: npm ci
       - name: Run upstream and downstream tests

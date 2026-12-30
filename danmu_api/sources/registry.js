@@ -6,12 +6,14 @@
 //
 // 新增一个源只需：
 //   1. 在 sources/ 下新建 xxx.js 并 export default class XxxSource extends BaseSource
-//   2. 在下方 SOURCE_REGISTRY 数组里加一条 { key, factory, ... } 配置
+//   2. 在下方 definitions 数组里加一条 { key, factory, ... } 配置
 //
 // 所有"按 sourceKey 查实例"的分发点改为调用 getSourceByKey(key) 即可，
 // 无需再改动 dandan-api.js 的 import 区、实例化区或通用分发链。
 // 若新增源需要独有的 URL 识别或分片协议，仍需在对应的专用路由中显式接入。
 // =====================
+
+import { prepareRegistry } from '../compat/source-adapters.js';
 
 import Kan360Source from './kan360.js';
 import VodSource from './vod.js';
@@ -22,18 +24,18 @@ import HanjutvSource from './hanjutv.js';
 import BahamutSource from './bahamut.js';
 import DandanSource from './dandan.js';
 import CustomSource from './custom.js';
-import { TencentDanAnySource } from './dan-any-adapters.js';
+import TencentSource from './tencent.js';
 import IqiyiSource from './iqiyi.js';
 import MangoSource from './mango.js';
 import BilibiliSource from './bilibili.js';
 import MiguSource from './migu.js';
-import { YoukuDanAnySource } from './dan-any-adapters.js';
+import YoukuSource from './youku.js';
 import SohuSource from './sohu.js';
 import LeshiSource from './leshi.js';
 import XiguaSource from './xigua.js';
-import MaiduiduiWebSource from './maiduidui-web.js';
+import MaiduiduiSource from './maiduidui.js';
 import AiyifanSource from './aiyifan.js';
-import HongguoSource from './hongguo-search.js';
+import HongguoSource from './hongguo.js';
 import DongmanguoSource from './dongmanguo.js';
 import JcySource from './jcy.js';
 import AnimekoSource from './animeko.js';
@@ -45,23 +47,20 @@ import LocalSource from './local.js';
 // 源注册表：每条记录描述一个源的调度身份与实例化方式。
 // 字段说明：
 //   key             —— sourceOrderArr 中的调度键名（如 "360"、"imgo"、"tencent"）
+//   displayName     —— 界面展示用的源名称
 //   logName         —— 日志标签规范名称；为空时默认等于 key。处理 360→360kan、imgo→mango 这类别名
 //   factory         —— 实例工厂 (ctx) => instance。ctx 是已建好实例的 Map（key->instance），供有依赖的源取依赖
-//   searchArgs      —— 构造 search 参数；默认只传 queryTitle，vod 会额外传偏好参数
+//   extraSearchArgs —— search 调用是否需要额外参数 (preferAnimeId, preferSource)；仅 vod 为 true
 //   deps            —— 该源依赖的其他源 key 列表（用于排序），无依赖为空
-//   aggregator      —— 采集源标记；检索结果来自多个播放平台
-//   canSearch       —— 是否允许进入 SOURCE_ORDER 搜索管道；默认 true
-//   canHandle       —— 是否允许把搜索结果转换为 Anime；默认 true
-//   canMerge        —— 是否允许进入 MERGE_SOURCE_PAIRS 聚合弹幕管道
-//   canDirect       —— 是否允许通过 source:id 结构化 ID 直接取弹幕
+//   aggregator      —— 采集源标记：其检索结果来自聚合的多个播放平台（360 / vod / tmdb / douban）；
+//                      未标记的为官源，只产出自身平台的资源
 //   handleAdapter   —— 把各源签名不一致的 handleAnimes 统一为
 //                      (searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason) 的适配器；
 //                      未提供时默认调用 instance.handleAnimes(searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason)
 //                      新增源若 handleAnimes 签名标准（5 参），可不提供 handleAdapter
-export const SOURCE_REGISTRY = [
+const definitions = [
   { key: '360',       logName: '360kan',  factory: () => new Kan360Source(), deps: [], displayName: '360 影视', aggregator: true },
-  { key: 'vod',       logName: '',        factory: () => new VodSource(), deps: [], displayName: 'VOD 服务器', aggregator: true, extraSearchArgs: true,
-    searchArgs: (queryTitle, preferAnimeId, preferSource) => [queryTitle, preferAnimeId, preferSource],
+  { key: 'vod',       logName: '',        factory: () => new VodSource(), deps: [], extraSearchArgs: true, displayName: 'VOD 服务器', aggregator: true,
     handleAdapter: async (instance, searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason) => {
       // vod 源: search 返回多服务器结果数组，需逐个遍历并传入 serverName
       if (searchResult && Array.isArray(searchResult)) {
@@ -74,33 +73,35 @@ export const SOURCE_REGISTRY = [
     } },
   { key: 'tmdb',      logName: '',        factory: (ctx) => new TmdbSource(ctx.get('douban')), deps: ['douban'], displayName: 'TMDB', aggregator: true },
   { key: 'douban',    logName: '',        factory: (ctx) => new DoubanSource(ctx.get('tencent'), ctx.get('iqiyi'), ctx.get('youku'), ctx.get('bilibili'), ctx.get('migu')), deps: ['tencent', 'iqiyi', 'youku', 'bilibili', 'migu'], displayName: '豆瓣', aggregator: true },
-  { key: 'renren',    logName: '',        factory: () => new RenrenSource(), deps: [], canMerge: true, canDirect: true, displayName: '人人视频' },
-  { key: 'hanjutv',   logName: '',        factory: () => new HanjutvSource(), deps: [], canMerge: true, canDirect: true, displayName: '韩剧 TV' },
-  { key: 'bahamut',   logName: '',        factory: () => new BahamutSource(), deps: [], canMerge: true, canDirect: true, displayName: '巴哈姆特动画疯' },
-  { key: 'dandan',    logName: '',        factory: () => new DandanSource(), deps: [], canMerge: true, canDirect: true, displayName: '弹弹play' },
-  { key: 'custom',    logName: '',        factory: () => new CustomSource(), deps: [], canDirect: true, displayName: '自定义源',
+  { key: 'renren',    logName: '',        factory: () => new RenrenSource(), deps: [], displayName: '人人视频' },
+  { key: 'hanjutv',   logName: '',        factory: () => new HanjutvSource(), deps: [], displayName: '韩剧 TV' },
+  { key: 'bahamut',   logName: '',        factory: () => new BahamutSource(), deps: [], displayName: '巴哈姆特动画疯' },
+  { key: 'dandan',    logName: '',        factory: () => new DandanSource(), deps: [], displayName: '弹弹play' },
+  { key: 'custom',    logName: '',        factory: () => new CustomSource(), deps: [], displayName: '自定义源',
     handleAdapter: (instance, searchResult, queryTitle, isolatedAnimes, isolatedDetailStore) =>
       instance.handleAnimes(searchResult, queryTitle, isolatedAnimes, isolatedDetailStore) },
-  { key: 'tencent',   logName: '',        factory: () => new TencentDanAnySource(), deps: [], canMerge: true, displayName: '腾讯视频' },
-  { key: 'iqiyi',     logName: '',        factory: () => new IqiyiSource(), deps: [], canMerge: true, displayName: '爱奇艺' },
-  { key: 'imgo',      logName: 'mango',   factory: () => new MangoSource(), deps: [], canMerge: true, displayName: '芒果 TV' },
-  { key: 'bilibili',  logName: '',        factory: () => new BilibiliSource(), deps: [], canMerge: true, displayName: '哔哩哔哩' },
-  { key: 'migu',      logName: '',        factory: () => new MiguSource(), deps: [], canMerge: true, displayName: '咪咕视频' },
-  { key: 'youku',     logName: '',        factory: () => new YoukuDanAnySource(), deps: [], canMerge: true, displayName: '优酷' },
-  { key: 'sohu',      logName: '',        factory: () => new SohuSource(), deps: [], canMerge: true, displayName: '搜狐视频' },
-  { key: 'leshi',     logName: '',        factory: () => new LeshiSource(), deps: [], canMerge: true, displayName: '乐视视频' },
-  { key: 'xigua',     logName: '',        factory: () => new XiguaSource(), deps: [], canMerge: true, displayName: '西瓜视频' },
-  { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiWebSource(), deps: [], canMerge: true, displayName: '埋堆堆' },
-  { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], canMerge: true, displayName: '爱壹帆' },
-  { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], canMerge: true, canDirect: true, displayName: '红果短剧' },
-  { key: 'dongmanguo', logName: '',       factory: () => new DongmanguoSource(), deps: [], canMerge: true, displayName: '动漫共和国' },
-  { key: 'jcy',       logName: '',        factory: () => new JcySource(), deps: [], canMerge: true, displayName: '囧次元' },
-  { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Animeko' },
-  { key: 'lanerc',    logName: '',        factory: () => new LanercSource(), deps: [], canMerge: true, canDirect: true, displayName: 'Lanerc' },
-  { key: '5dm',       logName: '',        factory: () => new FiveDmSource(), deps: [], canMerge: true, canDirect: true, displayName: '5dm' },
-  { key: 'local',     logName: 'local',   factory: () => new LocalSource(), deps: [], canDirect: true, displayName: '本地弹幕' },
-  { key: 'other',     logName: '',        factory: () => new OtherSource(), deps: [], canSearch: false, canHandle: false, displayName: '第三方弹幕服务器' },
+  { key: 'tencent',   logName: '',        factory: () => new TencentSource(), deps: [], displayName: '腾讯视频' },
+  { key: 'iqiyi',     logName: '',        factory: () => new IqiyiSource(), deps: [], displayName: '爱奇艺' },
+  { key: 'imgo',      logName: 'mango',   factory: () => new MangoSource(), deps: [], displayName: '芒果 TV' },
+  { key: 'bilibili',  logName: '',        factory: () => new BilibiliSource(), deps: [], displayName: '哔哩哔哩' },
+  { key: 'migu',      logName: '',        factory: () => new MiguSource(), deps: [], displayName: '咪咕视频' },
+  { key: 'youku',     logName: '',        factory: () => new YoukuSource(), deps: [], displayName: '优酷' },
+  { key: 'sohu',      logName: '',        factory: () => new SohuSource(), deps: [], displayName: '搜狐视频' },
+  { key: 'leshi',     logName: '',        factory: () => new LeshiSource(), deps: [], displayName: '乐视视频' },
+  { key: 'xigua',     logName: '',        factory: () => new XiguaSource(), deps: [], displayName: '西瓜视频' },
+  { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiSource(), deps: [], displayName: '埋堆堆' },
+  { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], displayName: '爱壹帆' },
+  { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], displayName: '红果短剧' },
+  { key: 'dongmanguo', logName: '',       factory: () => new DongmanguoSource(), deps: [], displayName: '动漫共和国' },
+  { key: 'jcy',       logName: '',        factory: () => new JcySource(), deps: [], displayName: '囧次元' },
+  { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], displayName: 'Animeko' },
+  { key: 'lanerc',    logName: '',        factory: () => new LanercSource(), deps: [], displayName: 'Lanerc' },
+  { key: '5dm',       logName: '',        factory: () => new FiveDmSource(), deps: [], displayName: '5dm' },
+  { key: 'other',     logName: '',        factory: () => new OtherSource(), deps: [], displayName: '第三方弹幕服务器' },
+  { key: 'local',     logName: 'local',   factory: () => new LocalSource(), deps: [], displayName: '本地弹幕' },
 ];
+
+export const SOURCE_REGISTRY = prepareRegistry(definitions);
 
 // ---- 定义与实例缓存（按 key 索引）----
 const definitionMap = new Map();

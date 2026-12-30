@@ -1,3 +1,4 @@
+import { settleSegmentBatches } from '../compat/segment-scheduler.js';
 import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
@@ -36,55 +37,13 @@ export async function fetchTencentDanmuSegments(segmentList, {
   const effectiveDeadlineMs = Number.isFinite(Number(deadlineMs)) && Number(deadlineMs) > 0
     ? Number(deadlineMs)
     : DEFAULT_TENCENT_DANMU_DEADLINE_MS;
-  const controller = new AbortController();
-  const settledResults = new Array(segmentList.length);
-  let timedOut = false;
-  let timeoutId;
-
-  const limit = Math.max(1, Math.min(Math.floor(Number(concurrency)) || 100, 200));
-  const allSettled = (async () => {
-    for (let batchStart = 0; batchStart < segmentList.length && !controller.signal.aborted; batchStart += limit) {
-      const batch = segmentList.slice(batchStart, batchStart + limit);
-      await Promise.all(batch.map(async (segment, batchIndex) => {
-        const index = batchStart + batchIndex;
-        if (controller.signal.aborted) return;
-        let result;
-        try {
-          const value = fetchSegment
-            ? await fetchSegment(segment, controller.signal)
-            : await request(segment.url, {
-            headers: TENCENT_REQUEST_HEADERS,
-            retries: 1,
-            timeout: effectiveDeadlineMs,
-            signal: controller.signal,
-          });
-          result = { status: "fulfilled", value, index };
-        } catch (reason) {
-          result = { status: "rejected", reason, index };
-        }
-        settledResults[index] = result;
-      }));
-    }
-  })();
-  const deadlineReached = new Promise(resolve => {
-    timeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-      resolve();
-    }, effectiveDeadlineMs);
-  });
-
-  try {
-    await Promise.race([allSettled, deadlineReached]);
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  return {
-    results: settledResults.filter(Boolean),
-    timedOut,
-    total: segmentList.length,
-  };
+  const load = fetchSegment || ((segment, signal) => request(segment.url, {
+    headers: TENCENT_REQUEST_HEADERS,
+    retries: 1,
+    timeout: effectiveDeadlineMs,
+    signal,
+  }));
+  return settleSegmentBatches(segmentList, concurrency, effectiveDeadlineMs, load);
 }
 
 export default class TencentSource extends BaseSource {
