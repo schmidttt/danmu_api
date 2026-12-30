@@ -14,10 +14,8 @@ import { Globals } from '../../configs/globals.js';
 import { TRACE_CONFIG_ACCESSORS, describeConfigValue } from '../../utils/pipeline-trace.js';
 
 // 从配置目录提取声明顺序，供文档一致性用例共用
-async function readEnvOrder() {
-  const source = await fs.readFile(new URL('../../configs/envs.js', import.meta.url), 'utf8');
-  const block = source.slice(source.indexOf('const envVarConfig = {'), source.indexOf('envVarConfig: envVarConfig'));
-  return [...block.matchAll(/^\s*'([A-Z_][A-Z0-9_]*)':\s*\{/gm)].map(match => match[1]);
+function readEnvOrder() {
+  return Object.keys(Envs.load({}).envVarConfig);
 }
 
 test('TITLE_NOISE_FILTER 默认规则为合法正则，且文档默认值与其一致', async () => {
@@ -875,7 +873,7 @@ test('SSRF_CHECK_MODE 与 SSRF_ALLOW_CIDRS 解析、非法值兜底与告警', (
 });
 
 test('README 环境变量表与配置目录的顺序一致', async () => {
-  const envOrder = await readEnvOrder();
+  const envOrder = readEnvOrder();
   assert.ok(envOrder.length > 0, '配置目录包含声明项');
 
   const readme = await fs.readFile(new URL('../../../README.md', import.meta.url), 'utf8');
@@ -885,7 +883,7 @@ test('README 环境变量表与配置目录的顺序一致', async () => {
 });
 
 test('.env.example 覆盖配置目录的全部变量且顺序一致', async () => {
-  const envOrder = await readEnvOrder();
+  const envOrder = readEnvOrder();
 
   const example = await fs.readFile(new URL('../../../config/.env.example', import.meta.url), 'utf8');
   // 示例文件还包含运行时变量（端口、协议），只比较配置目录声明的键

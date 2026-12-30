@@ -33,13 +33,8 @@ export function expandSearchCell(cell) {
 }
 
 export default class HongguoSearchSource extends HongguoSource {
-  async request(method, path, options) {
-    const payload = await super.request(method, path, options);
-    const tab = payload?.search_tabs?.[0];
-    if (path !== '/reading/bookapi/search/tab/v' || !Array.isArray(tab?.data)) return payload;
-    const data = tab.data.flatMap(expandSearchCell);
-    // A page of filtered collections can precede a page of real series.
-    if (tab.data.length && tab.has_more && !data.length) data.push(null);
-    return { ...payload, search_tabs: [{ ...tab, data }, ...payload.search_tabs.slice(1)] };
+  // Pagination sees the original page even if every row is a collection.
+  appSearchRows(rows) {
+    return rows.flatMap(expandSearchCell);
   }
 }

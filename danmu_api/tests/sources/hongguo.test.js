@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { getSourceByKey } from '../../sources/registry.js';
 import { Globals } from '../../configs/globals.js';
-import { resetSearchState } from '../helpers/context.js';
+import { mockPublicDns, resetSearchState } from '../helpers/context.js';
 import {
   createArgus, createLadon, buildGorgonSeed, transformGorgonSeed, signHongguoRequest,
   createHongguoEpisodeId, parseHongguoEpisodeId, createHongguoSeriesId, parseHongguoSeriesId,
@@ -16,6 +16,7 @@ import HongguoSource from '../../sources/hongguo.js';
 const hongguoSource = getSourceByKey('hongguo');
 
 test('hongguo empty episode failures are not cached and recover on the next request', async context => {
+  mockPublicDns(context);
   Globals.init({ LOG_LEVEL: 'error' });
   context.mock.method(console, 'error', () => {});
   const source = new HongguoSource();
@@ -43,6 +44,7 @@ test('hongguo empty episode failures are not cached and recover on the next requ
 });
 
 test('hongguo rejects empty, partial, expired and insufficient episode caches', async context => {
+  mockPublicDns(context);
   Globals.init({ LOG_LEVEL: 'error' });
   context.mock.method(console, 'error', () => {});
   const now = 1795946181000;
@@ -292,7 +294,8 @@ test('GET hongguo danmu segments', async () => {
   assert.notEqual(res.segmentList[0].url, res.segmentList[1].url);
 });
 
-test('hongguo web search sends browser headers and parses results', async () => {
+test('hongguo web search sends browser headers and parses results', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
@@ -335,7 +338,8 @@ test('hongguo web search sends browser headers and parses results', async () => 
   }
 });
 
-test('hongguo SSR search fallback sends browser headers for HTML', async () => {
+test('hongguo SSR search fallback sends browser headers for HTML', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
@@ -506,7 +510,8 @@ test('hongguo parseHongguoPlayerUrl 支持播放页、剧集 ID 与偏移后缀'
   assert.throws(() => parseHongguoPlayerUrl('https://www.hongguoduanju.com/player/1234'), /无效的红果短剧播放链接/);
 });
 
-test('hongguo getEpisodes keeps the SSR total when vid_list only contains free episodes', async () => {
+test('hongguo getEpisodes keeps the SSR total when vid_list only contains free episodes', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const seriesId = '7671966197985856536';
   const html = `<script>{"seriesDetail":{"episode_cnt":100,"accessible_episode_cnt":5,"series_name":"持械入宋：第一季","series_cover":"https://example.test/cover.jpg","series_episode_info":{"episode_cnt":100,"episode_total_cnt":100,"series_status":1},"vid_list":["7000000000000000001","7000000000000000002","7000000000000000003","7000000000000000004","7000000000000000005"]}}</script>`;
@@ -533,7 +538,8 @@ test('hongguo getEpisodes keeps the SSR total when vid_list only contains free e
   }
 });
 
-test('hongguo getEpisodes preserves encrypted SSR v1 vids for the web danmaku API', async () => {
+test('hongguo getEpisodes preserves encrypted SSR v1 vids for the web danmaku API', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const seriesId = '7671966197985856538';
   const html = `<script>{"seriesDetail":{"episode_cnt":100,"accessible_episode_cnt":5,"series_name":"持械入宋：第一季","series_cover":"https://example.test/cover.jpg","series_episode_info":{"episode_cnt":100,"episode_total_cnt":100,"series_status":1},"vid_list":["v1_abc","v1_def","v1_ghi","v1_jkl","v1_mno"]}}</script>`;
@@ -561,7 +567,8 @@ test('hongguo getEpisodes preserves encrypted SSR v1 vids for the web danmaku AP
   }
 });
 
-test('hongguo signed detail uses Widget.http without losing headers or double-encoding the body', async () => {
+test('hongguo signed detail uses Widget.http without losing headers or double-encoding the body', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const originalWidget = globalThis.Widget;
   const seriesId = '7671966197985856539';
@@ -631,7 +638,8 @@ test('hongguo signed detail uses Widget.http without losing headers or double-en
   }
 });
 
-test('hongguo v1 web tokens fetch, paginate, and dedupe PC danmaku', async () => {
+test('hongguo v1 web tokens fetch, paginate, and dedupe PC danmaku', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const originalWidget = globalThis.Widget;
   const seriesId = '7671966197985856540';
@@ -721,7 +729,8 @@ test('hongguo unresolved episodes raise a named error with series context', asyn
   );
 });
 
-test('hongguo getEpisodes merges the signed API video list with SSR metadata', async () => {
+test('hongguo getEpisodes merges the signed API video list with SSR metadata', async t => {
+  mockPublicDns(t);
   const originalFetch = globalThis.fetch;
   const seriesId = '7671966197985856537';
   const html = `<script>{"seriesDetail":{"episode_cnt":100,"accessible_episode_cnt":5,"series_name":"持械入宋：第一季","series_cover":"https://example.test/cover.jpg","series_episode_info":{"episode_cnt":100,"episode_total_cnt":100,"series_status":1},"vid_list":["v1_abc","v1_def","v1_ghi","v1_jkl","v1_mno"]}}</script>`;

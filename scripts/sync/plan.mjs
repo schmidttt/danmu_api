@@ -17,6 +17,8 @@ const paths = text => text.split('\0').filter(Boolean);
 const owned = file => file.startsWith('.github/workflows/') ||
   file === '.pr_agent.toml' || file === 'scripts/upload-plugins-gist.mjs';
 const reviewOnly = new Set([
+  'scripts/config-example.mjs',
+  'docs/defaults.env.example',
   'danmu_api/utils/device-identity-util.js',
   'danmu_api/utils/hongguo-portable-sign.js',
   'danmu_api/utils/shumei-util.js',

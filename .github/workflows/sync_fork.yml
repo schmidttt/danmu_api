@@ -23,6 +23,14 @@ env:
 jobs:
   sync_with_upstream:
     name: Propose upstream sync
+    outputs:
+      main_sha: ${{ steps.merge.outputs.main_sha }}
+      head_sha: ${{ steps.merge.outputs.head_sha }}
+      upstream_sha: ${{ steps.updates.outputs.upstream_sha }}
+      sync_branch: ${{ steps.updates.outputs.sync_branch }}
+      pr_number: ${{ steps.pull_request.outputs.number }}
+      test_run_id: ${{ steps.validation.outputs.test_run_id }}
+      docker_run_id: ${{ steps.validation.outputs.docker_run_id }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: github.event.repository.fork && github.ref == 'refs/heads/main'
@@ -225,6 +233,11 @@ jobs:
             run_ids["${workflow}"]="${run_id}"
           done
 
+          {
+            echo "test_run_id=${run_ids[test.yml]}"
+            echo "docker_run_id=${run_ids[docker-image.yml]}"
+          } >> "${GITHUB_OUTPUT}"
+
           for workflow in "${workflows[@]}"; do
             gh run watch "${run_ids[$workflow]}" \
               --repo "${GITHUB_REPOSITORY}" \
@@ -232,17 +245,6 @@ jobs:
           done
 
           test "$(git ls-remote --exit-code origin "refs/heads/${SYNC_BRANCH}" | cut -f1)" = "${HEAD_SHA}"
-          {
-            echo "test_run_id=${run_ids[test.yml]}"
-            echo "docker_run_id=${run_ids[docker-image.yml]}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - name: Check Vercel status for this exact candidate
-        if: steps.pull_request.outputs.url != '' && steps.validation.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ steps.merge.outputs.head_sha }}
-        run: node scripts/sync/preview.mjs
 
       - name: Record successful proposal
         if: steps.pull_request.outputs.url != '' && steps.validation.outcome == 'success'
@@ -259,7 +261,7 @@ jobs:
             echo "- Upstream commit: \`${UPSTREAM_SHA}\`"
             echo "- Node validation: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${TEST_RUN_ID}"
             echo "- Docker validation: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${DOCKER_RUN_ID}"
-            echo "- Review Vercel Preview separately before any merge."
+            echo "- See the read-only release observation and verify representative playback before merging."
             echo "- Production main was not changed."
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -298,3 +300,40 @@ jobs:
             echo "No automatic merge into production main was performed."
           } >> "${GITHUB_STEP_SUMMARY}"
           echo "::error title=Upstream sync workflow failed::Review the failed step. Production main was not changed."
+
+  release_observation:
+    name: Observe release readiness (no merge)
+    needs: sync_with_upstream
+    if: >-
+      always() && !cancelled() && github.repository == 'schmidttt/danmu_api' &&
+      github.ref == 'refs/heads/main' && needs.sync_with_upstream.outputs.pr_number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+      deployments: read
+      pull-requests: read
+    steps:
+      - name: Read the original main commit and candidate history
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync_with_upstream.outputs.main_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Evaluate immutable evidence and anonymous preview access
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_SHA: ${{ needs.sync_with_upstream.outputs.main_sha }}
+          UPSTREAM_SHA: ${{ needs.sync_with_upstream.outputs.upstream_sha }}
+          HEAD_SHA: ${{ needs.sync_with_upstream.outputs.head_sha }}
+          SYNC_BRANCH: ${{ needs.sync_with_upstream.outputs.sync_branch }}
+          PR_NUMBER: ${{ needs.sync_with_upstream.outputs.pr_number }}
+          TEST_RUN_ID: ${{ needs.sync_with_upstream.outputs.test_run_id }}
+          DOCKER_RUN_ID: ${{ needs.sync_with_upstream.outputs.docker_run_id }}
+        run: node scripts/sync/observe.mjs

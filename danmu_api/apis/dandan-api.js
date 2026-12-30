@@ -1,14 +1,15 @@
+import { snapshotTargets, dispatchSnapshot, retainUntilSettled } from '../compat/storage-policy.js';
 import { globals } from '../configs/globals.js';
 import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, httpFailureContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
-import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
-import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-util.js";
+import { updateRedisCaches } from "../utils/redis-util.js";
+import { updateLocalRedisCaches } from "../utils/local-redis-util.js";
 import {
     setCommentCache, upgradeCommentCache, getCommentCacheEpoch, isCommentCacheReusable, buildFormatCacheKey, setFormattedCommentCache,
     addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
-    getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
+    getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap,
     updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError,
     createRecoveryMatchCache
 } from "../utils/cache-util.js";
@@ -53,6 +54,7 @@ import { createPhaseTimer, describeConfigValue, maskCredentialParams, markStepAc
 import { searchBangumiData, getBangumiDataGeneration } from '../utils/bangumi-data-util.js';
 
 import { executeSearchPipelines, executeSourceHandlers, formatSourceKeyForLog } from '../compat/search-pipeline.js';
+import { preferRegularVariants, selectEpisode } from '../compat/episode-selection.js';
 import { resolveSearchFallbackSources } from '../compat/source-policy.js';
 import { resolveCommentCacheKey, resolveSegmentCacheKey } from '../compat/comment-keys.js';
 import {
@@ -114,20 +116,10 @@ let searchPersistTimer = null;
 let searchPersistPromise = null;
 let searchPersistRequested = false;
 
-async function persistSearchBackendsParallel() {
-  const tasks = [];
-  if (globals.localCacheValid) {
-    tasks.push(updateLocalCaches().catch(error => log('warn', `[cache] 后台本地文件缓存写入失败: ${error?.message || error}`)));
-  }
-  if (globals.redisValid) {
-    tasks.push(updateRedisCaches().catch(error => log('warn', `[cache] 后台 Upstash 缓存写入失败: ${error?.message || error}`)));
-  }
-  if (globals.localRedisValid) {
-    tasks.push(updateLocalRedisCaches().catch(error => log('warn', `[cache] 后台本地 Redis 缓存写入失败: ${error?.message || error}`)));
-  }
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
+function persistSearchBackendsParallel(targets = snapshotTargets(globals, 'search')) {
+  return dispatchSnapshot(targets, {
+    file: updateLocalCaches, upstash: updateRedisCaches, localRedis: updateLocalRedisCaches,
+  }, (backend, error) => log('warn', '[cache] 后台 ' + backend + ' 缓存写入失败: ' + (error?.message || error)));
 }
 
 function startCoalescedSearchPersist() {
@@ -146,8 +138,8 @@ function startCoalescedSearchPersist() {
 }
 
 async function persistSearchCachesOptimized() {
-  const hasAnyBackend = globals.localCacheValid || globals.redisValid || globals.localRedisValid;
-  if (!hasAnyBackend) return;
+  const targets = snapshotTargets(globals, 'search');
+  if (!targets.length) return;
 
   if (globals.deployPlatform === 'node') {
     searchPersistRequested = true;
@@ -161,14 +153,7 @@ async function persistSearchCachesOptimized() {
     return;
   }
 
-  const lifecycleContext = getActiveLifecycleContext();
-  if (typeof lifecycleContext?.waitUntil === 'function') {
-    try {
-      lifecycleContext.waitUntil(persistSearchBackendsParallel());
-      return;
-    } catch {}
-  }
-  await persistSearchBackendsParallel();
+  await retainUntilSettled(getActiveLifecycleContext(), persistSearchBackendsParallel(targets));
 }
 
 export async function flushPendingSearchPersistence() {
@@ -525,6 +510,15 @@ function getMatchEpisodeCount(anime, bangumiData) {
     : [];
   const declaredCount = Number(anime?.episodeCount) || 0;
   return Math.max(filtered.length, declaredCount);
+}
+
+// 常规匹配和 AI 只让同剧、同季且年份兼容的多集候选优先。
+function hasRequestedSeries(animes, title, season, episode, year, detailStore) {
+  return hasSeasonEpisode(season, episode) && candidatesForRequestedSeason(animes, season).some(candidate => {
+    if (isMovieMatchCandidate(candidate) ||
+        !matchesRequestedSeriesCandidate(candidate, title, season, year, matchYear, matchSeason)) return false;
+    return getMatchEpisodeCount(candidate, getBangumiDataForMatch(candidate, detailStore)) > 1;
+  });
 }
 
 function isSingleEpisodeMatchCandidate(anime, bangumiData) {
@@ -1526,6 +1520,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     const persistStartedAt = Date.now();
 
     // 如果有新的anime获取到，异步防抖/并行更新持久化缓存，避免阻塞响应
+    // 即使源超时，已返回的分集 ID 仍需跨实例可查。完整搜索结果由下方 cacheable 单独保护。
     if (curAnimes.length !== 0) {
       await persistSearchCachesOptimized();
     }
@@ -1689,8 +1684,7 @@ export function filterSameEpisodeTitle(filteredTmpEpisodes, options = {}) {
     if (ordinalOnly) {
         return (options.groups ?? groupEpisodeAlternatives(filteredTmpEpisodes)).map(({ indices, number, explicit }) => {
             const variants = indices.map(index => filteredTmpEpisodes[index]);
-            const regularVariants = variants.filter(episode => !isSupplementalEpisodeTitle(episode.episodeTitle));
-            const [selected] = rankEpisodeLinks(regularVariants.length ? regularVariants : variants, preferredPlatform, sourceFallback);
+            const [selected] = rankEpisodeLinks(preferRegularVariants(variants), preferredPlatform, sourceFallback);
             return { ...selected, episodeNumber: String(number), explicitNumber: explicit };
         });
     }
@@ -1777,13 +1771,6 @@ function extractPlatformFromTitle(title) {
     return match ? match[1] : null;
 }
 
-// 仅识别结构明确的非正片标题，避免扩大默认过滤词后误伤普通剧情标题。
-const supplementalEpisodeTitlePattern = /(?:出场)?人物表|人物关系(?:图|表|介绍)|角色(?:介绍|档案|小传)|(?:先导|终极|正式|官方)?预告(?:片)?|(?:幕后|制作|拍摄)花絮|未播片段|剧情速看|(?:演员|导演|主创)特辑/i;
-
-function isSupplementalEpisodeTitle(title) {
-  return supplementalEpisodeTitlePattern.test(String(title || ""));
-}
-
 function legacyPlatformKey(part) {
   return part.trim().toLowerCase();
 }
@@ -1822,44 +1809,19 @@ export function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, pl
     return platformEpisodes.find(ep => (!exactOnly || ep.explicitNumber) && Number(ep.episodeNumber) === targetEpisode) || null;
   }
   
-  const regularEpisodes = platformEpisodes.filter(ep => !isSupplementalEpisodeTitle(ep.episodeTitle));
-  const supplementalEpisodes = platformEpisodes.filter(ep => isSupplementalEpisodeTitle(ep.episodeTitle));
-
-  const matchFrom = (candidates, allowSupplemental = false) => {
-    if (candidates.length === 0) return null;
-
-    // 有跨季/偏移映射时，targetEpisode 已是相对位置，不能再用原始标题集号覆盖映射。
-    if (episode === targetEpisode) {
-      const titleMatch = candidates.find(ep => extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly) === targetEpisode);
-      if (titleMatch) {
-        log("info", `[system] [match] Found ${allowSupplemental ? "supplemental " : ""}episode by title number: ${titleMatch.episodeTitle}`);
-        return titleMatch;
-      }
-    }
-
-    // 未映射且候选已有明确集号时，缺集不能用列表序号补成其他集。
-    const hasExplicitEpisodeNumbers = candidates.some(ep => extractEpisodeNumberFromTitle(ep.episodeTitle, ordinalOnly) !== null);
-    if (episode === targetEpisode && hasExplicitEpisodeNumbers) return null;
-
-    // 聚合列表中的 episodeNumber 可能包含其他平台的条目，平台子列表应使用自己的排列。
-    const sequenceMatch = candidates.find(ep => parseInt(ep.episodeNumber, 10) === targetEpisode);
-    if (sequenceMatch && (platformEpisodes.length === filteredEpisodes.length || targetEpisode > candidates.length)) {
-      log("info", `[system] [match] Found ${allowSupplemental ? "supplemental " : ""}episode by filtered sequence: ${sequenceMatch.episodeTitle}`);
-      return sequenceMatch;
-    }
-
-    const fallbackEp = targetEpisode > 0 ? candidates[targetEpisode - 1] : null;
-    // 已标明集数的本地资源不能用列表位置补成未上传的集数。
-    const numberedLocalEpisode = fallbackEp?.url?.startsWith('local:') && extractEpisodeNumberFromTitle(fallbackEp.episodeTitle, ordinalOnly) !== null;
-    if (fallbackEp && !numberedLocalEpisode) {
-      log("info", `[system] [match] Using ${allowSupplemental ? "supplemental " : ""}array index for episode ${targetEpisode}: ${fallbackEp.episodeTitle}`);
-      return fallbackEp;
-    }
-
-    return null;
-  };
-
-  return matchFrom(regularEpisodes) || matchFrom(supplementalEpisodes, true);
+  const selected = selectEpisode(platformEpisodes, {
+    requested: episode, target: targetEpisode,
+    restricted: platformEpisodes.length !== filteredEpisodes.length,
+    numberOf: item => extractEpisodeNumberFromTitle(item.episodeTitle, ordinalOnly),
+  });
+  if (!selected) return null;
+  const { item, extra, via } = selected;
+  const label = extra ? "supplemental " : "";
+  const reason = via === 'index'
+    ? `Using ${label}array index for episode ${targetEpisode}`
+    : `Found ${label}episode by ${via === 'title' ? 'title number' : 'filtered sequence'}`;
+  log("info", `[system] [match] ${reason}: ${item.episodeTitle}`);
+  return item;
 }
 
 function rankEpisodeLinks(episodes, platform, sourceFallback) {
@@ -1959,12 +1921,7 @@ async function matchAniAndEpByAi(season, episode, year, searchData, title, req, 
       return { resEpisode: null, resAnime: null };
     }
 
-    const hasSeriesCandidate = hasSeasonEpisode(season, episode) && candidatesForRequestedSeason(searchData.animes, season).some(candidate => {
-      const candidateData = getBangumiDataForMatch(candidate, detailStore);
-      return matchesRequestedSeriesCandidate(candidate, title, season, year, matchYear, matchSeason)
-        && !isMovieMatchCandidate(candidate)
-        && getMatchEpisodeCount(candidate, candidateData) > 1;
-    });
+    const hasSeriesCandidate = hasRequestedSeries(searchData.animes, title, season, episode, year, detailStore);
     if (hasSeriesCandidate && isSingleEpisodeMatchCandidate(selectedAnime, bangumiData)) {
       log('info', '[system] [match] AI selected a single-episode candidate while series candidates exist; falling back to season/episode matching');
       return { resEpisode: null, resAnime: null };
@@ -2383,12 +2340,7 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
   markStepActive('匹配·搜索与候选评分');
 
   const normalizedTitle = normalizeTitleForMatch(title);
-  const seasonCandidates = candidatesForRequestedSeason(searchData.animes, season);
-  const hasMultiEpisodeCandidate = hasSeasonEpisode(season, episode) && seasonCandidates.some(candidate => {
-    const candidateData = getBangumiDataForMatch(candidate, detailStore);
-    return matchesRequestedSeriesCandidate(candidate, title, season, year, matchYear, matchSeason)
-      && getMatchEpisodeCount(candidate, candidateData) > 1;
-  });
+  const hasMultiEpisodeCandidate = hasRequestedSeries(searchData.animes, title, season, episode, year, detailStore);
 
   // 遍历所有搜索结果，寻找最佳匹配
   for (const anime of searchData.animes) {
@@ -4760,14 +4712,9 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       }
     }
 
-    if (globals.localCacheValid && animeId) {
-        writeCacheToFile('lastSelectMap', JSON.stringify(Object.fromEntries(globals.lastSelectMap)));
-    }
-    if (globals.redisValid && animeId) {
-        setRedisKey('lastSelectMap', globals.lastSelectMap).catch(e => log("error", "[system] [LogVar-API] Redis set error", e));
-    }
-    if (globals.localRedisValid && animeId) {
-        setLocalRedisKey('lastSelectMap', globals.lastSelectMap);
+    if (animeId) {
+      const write = persistSearchBackendsParallel(snapshotTargets(globals, 'preference'));
+      if (globals.deployPlatform !== 'node') await retainUntilSettled(getActiveLifecycleContext(), write);
     }
   }
 
@@ -4842,14 +4789,14 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   });
   const response = await formatDanmuResponse(responseData, queryFormat, {
     resourceKey: `comment:${commentId}`,
-    cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+    cacheKey: (!segmentFlag && !usedStaleFallback && (sharedFlight || cacheGeneration !== null)) ? cacheKey : undefined,
     cacheEpoch,
     danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
     skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
   });
 
   if (!segmentFlag && !usedStaleFallback && !sharedFlight && danmus.length > 0) {
-    if (canUpgrade) {
+    if (canUpgrade && cacheGeneration !== null) {
       const isMergedUrl = Boolean(url && url.includes(MERGE_DELIMITER));
       scheduleCommentFullUpgrade({
         cacheKey,
@@ -4877,7 +4824,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
           return adjusted;
         },
       });
-    } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+    } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
   }
   return response;
 }
@@ -5175,14 +5122,14 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: cleanUrl,
-      cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+      cacheKey: (!segmentFlag && !usedStaleFallback && (sharedFlight || cacheGeneration !== null)) ? cacheKey : undefined,
       cacheEpoch,
       danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
       skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
     if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
-      if (canUpgrade) {
+      if (canUpgrade && cacheGeneration !== null) {
         scheduleCommentFullUpgrade({
           cacheKey,
           generation: cacheGeneration,
@@ -5199,7 +5146,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
             return applyOffset(fullList, singleUrlOffset);
           },
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
     }
     return response;
   } catch (error) {
@@ -5408,14 +5355,14 @@ export async function getSegmentComment(segment, queryFormat) {
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
-      cacheKey: !usedStaleFallback ? cacheKey : undefined,
+      cacheKey: !usedStaleFallback && (sharedFlight || cacheGeneration !== null) ? cacheKey : undefined,
       cacheEpoch,
       danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
       skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
     if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
-      if (canUpgrade) {
+      if (canUpgrade && cacheGeneration !== null) {
         scheduleCommentFullUpgrade({
           cacheKey,
           generation: cacheGeneration,
@@ -5424,7 +5371,7 @@ export async function getSegmentComment(segment, queryFormat) {
           expectedEpoch: cacheEpoch,
           estimatedCommentCount: danmus.length,
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
     }
     return response;
   } catch (error) {

@@ -37,6 +37,8 @@ jobs:
         run: node scripts/sync/replay.mjs
       - name: Install dependencies
         run: npm ci
+      - name: Check generated configuration reference
+        run: node scripts/config-example.mjs --check
       - name: Run upstream and downstream tests
         run: npm test
       - name: Build and smoke-test standalone Forward widget

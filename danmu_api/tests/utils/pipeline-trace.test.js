@@ -124,13 +124,8 @@ test('finishTrace 仅包含本次读取到的配置', () => {
 });
 
 test('TRACE_CONFIG_ACCESSORS 由 envVarConfig 注册，运行态独立分组', () => {
-  const source = fs.readFileSync(new URL('../../configs/envs.js', import.meta.url), 'utf8');
-  const start = source.indexOf('const envVarConfig = {');
-  const end = source.indexOf('\n    };', start);
-
-  const declared = [...source.slice(start, end)
-    .matchAll(/'([A-Z][A-Z0-9_]*)':\s*\{[^}]*?accessor:\s*'(\w+)'/g)];
-  const expected = Object.fromEntries(declared.map(m => [m[1], m[2]]));
+  const expected = Object.fromEntries(Object.entries(Globals.envs.envVarConfig)
+    .map(([name, meta]) => [name, meta.accessor]));
   assert.deepEqual(TRACE_CONFIG_ACCESSORS, expected, '追踪映射应与配置目录中的 accessor 一致');
   assert.ok(Object.keys(expected).length > 0, 'envVarConfig 未声明 accessor');
   assert.equal(Object.keys(TRACE_RUNTIME_ACCESSORS).length, 5);
@@ -175,23 +170,14 @@ test('registerTraceConfigAccessors 重复注册以最新配置为准', () => {
 });
 
 test('敏感项名单由 envVarConfig 的 sensitive 声明派生', () => {
-  const source = fs.readFileSync(new URL('../../configs/envs.js', import.meta.url), 'utf8');
-  const start = source.indexOf('const envVarConfig = {');
-  const end = source.indexOf('\n    };', start);
-  const expected = [...source.slice(start, end)
-    .matchAll(/accessor: '(\w+)'[^}]*?sensitive: true/g)]
-    .map(m => m[1]).sort();
+  const expected = Object.values(Globals.envs.envVarConfig)
+    .filter(meta => meta.sensitive).map(meta => meta.accessor).sort();
   assert.deepEqual(getSensitiveConfigKeys().sort(), expected, '敏感项应与配置目录声明一致');
 });
 
 test('envVarConfig 中所有访问器均能在 Envs.load 返回值中找到', () => {
-  const source = fs.readFileSync(new URL('../../configs/envs.js', import.meta.url), 'utf8');
-  const start = source.indexOf('return {', source.indexOf('static load('));
-  const body = source.slice(start, source.indexOf('envVarConfig: envVarConfig', start));
   for (const [upName, accessor] of Object.entries(TRACE_CONFIG_ACCESSORS)) {
-    assert.ok(
-      body.includes(`'${upName}'`) || body.includes(`${accessor}:`),
-      `${upName} -> ${accessor} 未在 Envs.load 中登记`);
+    assert.ok(Object.hasOwn(Globals.envs, accessor), upName + ' -> ' + accessor + ' 未在 Envs.load 中登记');
   }
 });
 

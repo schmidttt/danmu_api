@@ -331,6 +331,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     const allowBgFormatUpgrade = engineSetting === 'dual'
       && (globals.danAnyMode === 'dual' || shouldAllowBackgroundFullUpgrade(watermarkedData.comments.length));
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
+    const entry = getCommentCacheEntry(cacheKey);
     const cached = await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey);
     if (cached) {
       if (allowBgFormatUpgrade && cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
@@ -359,7 +360,6 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     }
 
     if (converted) {
-      const entry = getCommentCacheEntry(cacheKey);
       if (entry) {
         const formatTier = activeFormatMode === 'full' ? 'full' : 'lite';
         const stored = setFormattedCommentCache(cacheKey, formatCacheKey, converted, {

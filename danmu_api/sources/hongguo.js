@@ -1,3 +1,6 @@
+import { collectSearchPages } from "../compat/providers/search-pages.js";
+import { embeddedJson, appSearchPage, combineDetails, completeDetails, cacheDetails, freshDetails } from "../compat/providers/hongguo.js";
+import { throwIfRequestCancelled } from "../utils/request-budget-util.js";
 import BaseSource from "./base.js";
 import { globals } from "../configs/globals.js";
 import { log } from "../utils/log-util.js";
@@ -84,29 +87,7 @@ const WEB_BROWSER_HEADERS = Object.freeze({
 });
 
 export function parseWebSearchResults(html) {
-  const marker = '"searchList":';
-  const start = html.indexOf(marker);
-  if (start < 0) return [];
-  let i = start + marker.length;
-  while (i < html.length && /\s/.test(html[i])) i++;
-  if (html[i] !== "[") return [];
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  let end = i;
-  for (; end < html.length; end++) {
-    const ch = html[end];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') quoted = false;
-      continue;
-    }
-    if (ch === '"') quoted = true;
-    else if (ch === "[") depth++;
-    else if (ch === "]" && --depth === 0) break;
-  }
-  try { return JSON.parse(html.slice(i, end + 1)); } catch { return []; }
+  return embeddedJson(html, '"searchList":', '[', ']', []);
 }
 
 // 归一化网页搜索接口（/api/search/result/）返回的单条结果
@@ -142,24 +123,7 @@ function parseWebSearchApi(payload) {
 }
 
 export function parseWebSeriesDetail(html) {
-  const marker = '"seriesDetail":';
-  const start = html.indexOf(marker);
-  if (start < 0) return null;
-  let i = start + marker.length;
-  while (i < html.length && /\s/.test(html[i])) i++;
-  if (html[i] !== "{") return null;
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  let end = i;
-  for (; end < html.length; end++) {
-    const ch = html[end];
-    if (quoted) { if (escaped) escaped = false; else if (ch === "\\") escaped = true; else if (ch === '"') quoted = false; continue; }
-    if (ch === '"') quoted = true;
-    else if (ch === "{") depth++;
-    else if (ch === "}" && --depth === 0) break;
-  }
-  try { return JSON.parse(html.slice(i, end + 1)); } catch { return null; }
+  return embeddedJson(html, '"seriesDetail":', '{', '}', null);
 }
 
 const HONGGUO_UNRESOLVED_VID = "__unresolved__";
@@ -850,6 +814,47 @@ function parseSearchCell(cell) {
   };
 }
 
+function parseWebDetail(html, fallbackCount) {
+  const detail = parseWebSeriesDetail(html);
+  return {
+    ...extractHongguoDetailMeta(detail, fallbackCount),
+    episodes: Array.isArray(detail?.vid_list)
+      ? detail.vid_list.map((item, index) => normalizeHongguoWebEpisode(item, index + 1)).filter(Boolean)
+      : [],
+    year: extractYearFromTimestamp(detail?.create_time),
+    imageUrl: extractImageUrl(detail?.series_cover),
+  };
+}
+
+function parseAppDetail(payload, seriesId) {
+  const responseData = payload && payload.data || {};
+  const entry = responseData[String(seriesId)] || responseData;
+  const videoData = entry && entry.video_data || {};
+  const episodes = (videoData.video_list || []).map((item, position) => ({
+    index: Number(item.vid_index) || position + 1,
+    vid: String(item.vid || ""),
+    title: String(item.episode_title || "").trim().slice(0, 30),
+    duration: Math.max(0, Number(item.duration) || 0),
+    commentCount: item.comment_count == null ? null : Math.max(0, Number(item.comment_count) || 0),
+    imageUrl: extractImageUrl(item.episode_cover || item.cover),
+    verified: Boolean(item.vid),
+  })).filter((item) => item.vid).sort((a, b) => a.index - b.index);
+  if (!episodes.length) return null;
+  return {
+    episodes,
+    year: extractYearFromTimestamp(videoData.create_time),
+    imageUrl: extractImageUrl(videoData.series_cover) ||
+      (episodes.find((episode) => episode.imageUrl) || {}).imageUrl ||
+      "",
+    totalCount: Math.max(
+      normalizeHongguoEpisodeCount(videoData.episode_cnt),
+      normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_total_cnt),
+      normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_cnt),
+      episodes.length,
+    ),
+  };
+}
+
 function parseDanmuResponse(payload) {
   const output = [];
   const data = payload && payload.data;
@@ -1080,28 +1085,30 @@ export default class HongguoSource extends BaseSource {
     throw requestError;
   }
 
+  appSearchRows(rows) {
+    return rows;
+  }
+
   async search(keyword) {
+    const search = { limit: MAX_SEARCH_ITEMS, keyOf: item => item.seriesId };
     try {
-      // 官网已改为客户端渲染，搜索页 HTML 不再内嵌 searchList，需直接调用其搜索接口
-      const results = [];
-      const seen = new Set();
-      for (let page = 1; page <= 3 && results.length < MAX_SEARCH_ITEMS; page++) {
-        const url = `${WEB_ORIGIN}/api/search/result/?query=${encodeURIComponent(keyword)}&page=${page}`;
-        const response = await httpGet(url, {
-          headers: { ...WEB_BROWSER_HEADERS, accept: "application/json, text/plain, */*" },
-          timeout: HONGGUO_WEB_TIMEOUT_MS,
-        });
-        const items = parseWebSearchApi(response.data);
-        for (const item of items) {
-          if (seen.has(item.seriesId)) continue;
-          seen.add(item.seriesId);
-          results.push(item);
-          if (results.length >= MAX_SEARCH_ITEMS) break;
-        }
-        if (items.length === 0) break;
-      }
+      const results = await collectSearchPages({
+        ...search, first: 1, maxPages: 3,
+        load: async page => {
+          const url = `${WEB_ORIGIN}/api/search/result/?query=${encodeURIComponent(keyword)}&page=${page}`;
+          const response = await httpGet(url, {
+            headers: { ...WEB_BROWSER_HEADERS, accept: "application/json, text/plain, */*" },
+            timeout: HONGGUO_WEB_TIMEOUT_MS,
+          });
+          const items = parseWebSearchApi(response.data);
+          return { items, next: items.length ? page + 1 : null };
+        },
+      });
       if (results.length) return results;
-    } catch (error) { log("warn", `[Hongguo] web search unavailable: ${error.message}`); }
+    } catch (error) {
+      throwIfRequestCancelled();
+      log("warn", `[Hongguo] web search unavailable: ${error.message}`);
+    }
     try {
       // 兜底：部分环境下搜索页仍以 SSR 形式内嵌 searchList
       const response = await httpGet(`${WEB_ORIGIN}/search/${encodeURIComponent(keyword)}`, {
@@ -1114,44 +1121,28 @@ export default class HongguoSource extends BaseSource {
       const items = parseWebSearchResults(typeof response.data === "string" ? response.data : "")
         .map(normalizeWebSearchItem).filter(Boolean);
       if (items.length) return items.slice(0, MAX_SEARCH_ITEMS);
-    } catch (error) { log("warn", `[Hongguo] web search SSR unavailable: ${error.message}`); }
+    } catch (error) {
+      throwIfRequestCancelled();
+      log("warn", `[Hongguo] web search SSR unavailable: ${error.message}`);
+    }
     try {
-      const results = [];
-      const seen = new Set();
-      let offset = 0;
-      let passback = "";
-      let searchId = "";
-      for (let page = 0; page < 12 && results.length < MAX_SEARCH_ITEMS; page++) {
-        const params = {
-          query: keyword,
-          tab_name: "feed",
-          search_source: "1",
-          offset: String(offset),
-          count: "0",
-          use_correct: "true",
-        };
-        if (passback) params.passback = passback;
-        if (searchId) params.search_id = searchId;
-        const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params });
-        const tabs = payload.search_tabs || [];
-        if (!tabs.length) break;
-        const tab = tabs[0];
-        const data = tab.data || [];
-        for (const cell of data) {
-          const item = parseSearchCell(cell);
-          if (!item || seen.has(item.seriesId)) continue;
-          seen.add(item.seriesId);
-          results.push(item);
-          if (results.length >= MAX_SEARCH_ITEMS) break;
-        }
-        offset = tab.next_offset == null ? offset : tab.next_offset;
-        passback = tab.passback || passback;
-        searchId = tab.search_id || searchId;
-        if (!tab.has_more || !data.length) break;
-      }
+      const results = await collectSearchPages({
+        ...search, first: { offset: 0, passback: "", searchId: "" }, maxPages: 12,
+        load: async cursor => {
+          const params = {
+            query: keyword, tab_name: "feed", search_source: "1",
+            offset: String(cursor.offset), count: "0", use_correct: "true",
+          };
+          if (cursor.passback) params.passback = cursor.passback;
+          if (cursor.searchId) params.search_id = cursor.searchId;
+          const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params });
+          return appSearchPage(payload, cursor, rows => this.appSearchRows(rows).map(parseSearchCell));
+        },
+      });
       log("info", `[Hongguo] 搜索找到 ${results.length} 个结果`);
       return results;
     } catch (error) {
+      throwIfRequestCancelled();
       log("error", `[Hongguo] 搜索失败: ${error.message}`);
       return [];
     }
@@ -1159,15 +1150,9 @@ export default class HongguoSource extends BaseSource {
 
   async getEpisodes(seriesId, fallbackEpisodeCount = 0) {
     const cacheKey = String(seriesId);
-    const cached = this.episodeListCache.get(cacheKey);
-    const cachedEpisodes = cached?.value?.episodes;
-    const cacheAge = cached ? Date.now() - cached.timestamp : -1;
-    if (Array.isArray(cachedEpisodes) && cachedEpisodes.length > 0
-        && cached.value.resolvedCount === cachedEpisodes.length
-        && cachedEpisodes.every(episode => isUsableHongguoVid(episode?.vid))
-        && cacheAge >= 0 && cacheAge < 5 * 60_000 && cachedEpisodes.length >= fallbackEpisodeCount) {
-      return cached.value;
-    }
+    throwIfRequestCancelled();
+    const cached = completeDetails(this.episodeListCache.get(cacheKey), fallbackEpisodeCount, isUsableHongguoVid);
+    if (cached) return cached;
     this.episodeListCache.delete(cacheKey);
 
     const body = {
@@ -1186,101 +1171,36 @@ export default class HongguoSource extends BaseSource {
       series_id: String(seriesId),
     };
 
-    const parseApiEpisodes = (payload) => {
-      const responseData = payload && payload.data || {};
-      const entry = responseData[String(seriesId)] || responseData;
-      const videoData = entry && entry.video_data || {};
-      const episodes = (videoData.video_list || []).map((item, position) => ({
-        index: Number(item.vid_index) || position + 1,
-        vid: String(item.vid || ""),
-        title: String(item.episode_title || "").trim().slice(0, 30),
-        duration: Math.max(0, Number(item.duration) || 0),
-        commentCount: item.comment_count == null ? null : Math.max(0, Number(item.comment_count) || 0),
-        imageUrl: extractImageUrl(item.episode_cover || item.cover),
-        verified: Boolean(item.vid),
-      })).filter((item) => item.vid).sort((a, b) => a.index - b.index);
-      if (!episodes.length) return null;
-      return {
-        episodes,
-        year: extractYearFromTimestamp(videoData.create_time),
-        imageUrl: extractImageUrl(videoData.series_cover) ||
-          (episodes.find((episode) => episode.imageUrl) || {}).imageUrl ||
-          "",
-        totalCount: Math.max(
-          normalizeHongguoEpisodeCount(videoData.episode_cnt),
-          normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_total_cnt),
-          normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_cnt),
-          episodes.length,
-        ),
-      };
-    };
-
-    let ssrDetail = null;
-    let ssrEpisodes = [];
-    let ssrMeta = { totalCount: 0, accessibleCount: 0 };
+    let web = null, app = null;
     try {
-      const response = await httpGet(`${WEB_ORIGIN}/detail?series_id=${encodeURIComponent(seriesId)}`, { headers: { accept: "text/html" }, timeout: HONGGUO_WEB_TIMEOUT_MS });
-      ssrDetail = parseWebSeriesDetail(typeof response.data === "string" ? response.data : "");
-      ssrMeta = extractHongguoDetailMeta(ssrDetail, fallbackEpisodeCount);
-      if (ssrDetail && Array.isArray(ssrDetail.vid_list)) {
-        ssrEpisodes = ssrDetail.vid_list.map((item, index) => normalizeHongguoWebEpisode(item, index + 1)).filter(Boolean);
-      }
-    } catch (error) { log("warn", `[Hongguo] web detail unavailable: ${error.message}`); }
+      const response = await httpGet(`${WEB_ORIGIN}/detail?series_id=${encodeURIComponent(seriesId)}`, {
+        headers: { accept: "text/html" }, timeout: HONGGUO_WEB_TIMEOUT_MS,
+      });
+      web = parseWebDetail(response.data, fallbackEpisodeCount);
+    } catch (error) {
+      log("warn", `[Hongguo] web detail unavailable: ${error.message}`);
+    }
 
-    let apiResult = null;
+    throwIfRequestCancelled();
     try {
-      apiResult = parseApiEpisodes(await this.request("POST", "/novel/player/multi_video_detail/v1/", { body }));
-      if (!apiResult) log("warn", `[Hongguo] API detail returned no episodes for series ${seriesId}`);
+      const payload = await this.request("POST", "/novel/player/multi_video_detail/v1/", { body });
+      app = parseAppDetail(payload, seriesId);
+      if (!app) log("warn", `[Hongguo] API detail returned no episodes for series ${seriesId}`);
     } catch (error) {
       log("warn", `[Hongguo] API detail unavailable: ${error.message}`);
     }
 
-    const totalCount = Math.max(
-      ssrMeta.totalCount,
-      apiResult && apiResult.totalCount || 0,
-      fallbackEpisodeCount,
-      ssrEpisodes.length,
-      apiResult && apiResult.episodes.length || 0,
-    );
-    const episodes = mergeHongguoEpisodes({
-      totalCount,
-      apiEpisodes: apiResult && apiResult.episodes || [],
-      ssrEpisodes,
-    });
-    const resolvedCount = episodes.filter((episode) => episode.vid !== HONGGUO_UNRESOLVED_VID).length;
-    const source = !resolvedCount
-      ? "placeholder"
-      : apiResult
-        ? (resolvedCount === episodes.length ? "api" : "merged")
-        : "ssr";
-    log("info", `[Hongguo] detail series=${seriesId} episodeCount=${episodes.length} accessibleCount=${ssrMeta.accessibleCount} resolvedCount=${resolvedCount} source=${source}`);
-    const result = {
-      episodes,
-      year: Number.isInteger(apiResult && apiResult.year)
-        ? apiResult.year
-        : extractYearFromTimestamp(ssrDetail && ssrDetail.create_time),
-      imageUrl: (apiResult && apiResult.imageUrl) || extractImageUrl(ssrDetail && ssrDetail.series_cover) || "",
-      totalCount: episodes.length,
-      resolvedCount,
-      source,
-    };
-    if (episodes.length > 0 && resolvedCount === episodes.length) {
-      this.episodeListCache.set(cacheKey, { value: result, timestamp: Date.now() });
-    } else {
-      this.episodeListCache.delete(cacheKey);
-    }
-    while (this.episodeListCache.size > SERIES_DANMU_CACHE_MAX) {
-      this.episodeListCache.delete(this.episodeListCache.keys().next().value);
-    }
+    throwIfRequestCancelled();
+    const result = combineDetails({ app, web, minimum: fallbackEpisodeCount, mergeEpisodes: mergeHongguoEpisodes });
+    log("info", `[Hongguo] detail series=${seriesId} episodeCount=${result.totalCount} accessibleCount=${web?.accessibleCount || 0} resolvedCount=${result.resolvedCount} source=${result.source}`);
+    cacheDetails(this.episodeListCache, cacheKey, result, SERIES_DANMU_CACHE_MAX);
     return result;
   }
 
   async resolveEpisodeInfo(value) {
     const withCachedMetadata = (info) => {
-      const cached = this.episodeListCache.get(String(info.seriesId));
-      const age = cached ? Date.now() - cached.timestamp : -1;
-      if (age < 0 || age >= 5 * 60_000) return info;
-      const episode = cached.value?.episodes?.find(item => item.vid === info.vid || item.webVid === info.vid);
+      const details = freshDetails(this.episodeListCache.get(String(info.seriesId)));
+      const episode = details?.episodes?.find(item => item.vid === info.vid || item.webVid === info.vid);
       return episode?.webVid ? { ...info, webVid: episode.webVid } : info;
     };
     let raw = typeof value === "object" && value !== null

@@ -1,3 +1,4 @@
+import { appendSearchItems, webSearchGroups, episodeRows } from '../compat/providers/maiduidui.js';
 import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
@@ -83,6 +84,10 @@ class MaiduiduiSource extends BaseSource {
     };
   }
 
+  mapSearchItems(items, results) {
+    return appendSearchItems(items, results, MaiduiduiSource.VOD_TYPE_MAP);
+  }
+
   async search(keyword) {
     try {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
@@ -101,45 +106,14 @@ class MaiduiduiSource extends BaseSource {
         return [];
       }
 
-      const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      if (data?.msgType !== 0) {
-        throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
-      }
-      if (!Array.isArray(data?.data?.searchResultList)) {
-        throw new Error("搜索响应缺少有效的 searchResultList 数组");
-      }
-      if (data.data.searchResultList.length === 0) {
+      const groups = webSearchGroups(response.data);
+      if (!groups.length) {
         log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
         return [];
       }
-
       const animes = [];
-      const typeList = data.data.searchResultList;
-      for (const typeItem of typeList) {
-        const vodList = Array.isArray(typeItem?.resultData) ? typeItem.resultData : [];
-        for (const vodItem of vodList) {
-          if (!vodItem?.name || !vodItem?.uuid) continue;
+      for (const group of groups) this.mapSearchItems(group?.resultData, animes);
 
-          if (typeof vodItem.vodType !== "number"
-            && (typeof vodItem.vodType !== "string" || !vodItem.vodType.trim())) continue;
-          const vodType = Number(vodItem.vodType);
-          // 仅保留映射表中的正剧、电影和综艺；未收录的类型（如短视频/花絮 3）直接过滤。
-          if (!Number.isInteger(vodType) || !Object.prototype.hasOwnProperty.call(MaiduiduiSource.VOD_TYPE_MAP, vodType)) continue;
-
-          // materialName 是题材标签（如“警匪”“奇幻”），资源类型统一由 vodType 映射。
-          const typeName = MaiduiduiSource.VOD_TYPE_MAP[vodType];
-
-          animes.push({
-            name: vodItem.name,
-            type: typeName,
-            year: vodItem.yearName || null,
-            img: vodItem.downImage,
-            url: vodItem.uuid
-          });
-        }
-      }
-
-      // 正常情况下输出 JSON 字符串
       log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果`);
       return animes;
     } catch (error) {
@@ -153,42 +127,27 @@ class MaiduiduiSource extends BaseSource {
     }
   }
 
+  async fetchEpisodeRows(vodUuid) {
+    const path = "/api/vod/listVodSactions.action";
+    const body = this.getPlayload(path, { hasIntroduction: 0, vodUuid });
+    const response = await httpPost(this.domain + path, JSON.stringify(body), { headers: this.headers });
+    return response?.data ? episodeRows(response.data) : null;
+  }
+
   async getDetail(id) {
     try {
-      const idInfo = this.extractByRegex(id);
-      const uuid = idInfo.uuid;
-      const vodUuid = idInfo.vodUuid;
-
-      const urlSuffix = "/api/vod/listVodSactions.action";
-      const searchUrl = `${this.domain}${urlSuffix}`;
-      const dataBody = {
-        "hasIntroduction": 0,
-        "vodUuid": vodUuid
-      };
-
-      const response = await httpPost(searchUrl, JSON.stringify(this.getPlayload(urlSuffix, dataBody)), {
-        headers: this.headers
-      });
-
-      if (!response || !response.data) {
+      const { uuid, vodUuid } = this.extractByRegex(id);
+      const rows = await this.fetchEpisodeRows(vodUuid);
+      // Historical callers distinguish an empty response from a missing episode.
+      if (!rows) {
         log("info", "[maiduidui] 获取详情信息响应为空");
         return [];
       }
-
-      const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-
-      for (const epInfo of data?.data) {
-        if (epInfo.uuid === uuid) {
-          return epInfo.duration;
-        }
-      }
-      return 0;
+      const episode = rows.find(row => row.uuid === uuid);
+      return episode ? episode.duration : 0;
     } catch (error) {
-      // 捕获请求中的错误
       log("error", "[maiduidui] getMaiduiduiDetail error:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
+        message: error.message, name: error.name, stack: error.stack,
       });
       return 0;
     }
@@ -196,40 +155,15 @@ class MaiduiduiSource extends BaseSource {
 
   async getEpisodes(id) {
     try {
-      const urlSuffix = "/api/vod/listVodSactions.action";
-      const searchUrl = `${this.domain}${urlSuffix}`;
-      const dataBody = {
-        "hasIntroduction": 0,
-        "vodUuid": id
-      };
-
-      const response = await httpPost(searchUrl, JSON.stringify(this.getPlayload(urlSuffix, dataBody)), {
-        headers: this.headers
-      });
-
-      if (!response || !response.data) {
+      const rows = await this.fetchEpisodeRows(id);
+      if (!rows) {
         log("info", "[maiduidui] 获取集信息响应为空");
         return [];
       }
-
-      const eps = [];
-
-      const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-
-      data?.data.forEach(epInfo => {
-        eps.push({
-          title: epInfo.name,
-          episodeId: epInfo.uuid
-        });
-      });
-
-      return eps;
+      return rows.map(row => ({ title: row.name, episodeId: row.uuid }));
     } catch (error) {
-      // 捕获请求中的错误
       log("error", "[maiduidui] getMaiduiduiEposides error:", {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
+        message: error.message, name: error.name, stack: error.stack,
       });
       return [];
     }

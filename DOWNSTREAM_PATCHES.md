@@ -12,6 +12,8 @@ This fork follows `huangxd-/danmu_api:main` as its architectural baseline. Local
 
 ## Active downstream patches
 
+See [provider and match contracts](docs/PROVIDER_COMPATIBILITY.md) for the v1.23.0 adapter boundaries and extension examples.
+
 | ID | Scope | Required invariant | Representative regression coverage | Retirement condition |
 | --- | --- | --- | --- | --- |
 | MATCH-001 | Episode matching and source-prefixed identifiers | Prefer the correct series/main episode, normalize source prefixes and direct-link offsets, and preserve valid platform candidates | Episode preference, S01E01 series matching, prefixed IDs, direct URL offset tests | Upstream provides equivalent matching and normalization behavior |
@@ -21,7 +23,7 @@ This fork follows `huangxd-/danmu_api:main` as its architectural baseline. Local
 | PERF-001 | Tencent, iQIYI and Youku bounded concurrency | Slow or failed shards/workers cannot stall healthy results, reorder output or create unbounded concurrency | Upstream Tencent/iQIYI concurrency tests, Tencent deadline/queued-cancellation and Youku worker-pool tests | Upstream provides equivalent bounded scheduling and partial-result behavior |
 | SEARCH-001 | HTTP body deadlines and bounded server search | Body reads remain time-limited; stalled search/handler/season tasks cannot hold healthy results, start late requests or mutate shared anime caches; fallback retains a budget; incomplete results cannot replace complete search caches or favorites | `search-reliability.test.js`: body stalls, retry cancellation, source isolation, fallback reservation, late writes, complete ordering, episode 20, cross-season timeout and favorite preservation | Upstream supplies equivalent deadline, cancellation and cache-integrity guarantees; retain regressions when retiring this patch |
 | COLOR-001 | Color and gradient conversion | Keep upstream color semantics while ensuring bounded, smooth gradients and preserving native `color_v2` values | Gradient smoothness, bounds and native-color preservation tests | Upstream implementation passes the same conversion invariants |
-| HONGGUO-001 | Hongguo detail and fallback reliability | Preserve complete application details and use a bounded web fallback without discarding valid data | Hongguo complete-detail and bounded-fallback tests | Upstream covers the same completeness and fallback behavior |
+| HONGGUO-001 | Hongguo detail and fallback reliability | Preserve complete application details and use a bounded web fallback without discarding valid data | Hongguo complete-detail and bounded-fallback tests, `tests/compat/catalog-contracts.test.js` for late partial responses and cancelled writes | Upstream covers the same completeness and fallback behavior |
 | LOCAL-001 | Optional cloud local-danmu reads | A cloud deployment without Redis skips local lookups without issuing network requests | `downstream.test.js`: cloud without Redis skips optional local lookup | Upstream applies equivalent storage-readiness guards |
 
 ## Upstream review checklist

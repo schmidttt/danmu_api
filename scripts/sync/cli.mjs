@@ -1,6 +1,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { plan } from './plan.mjs';
+import { reviewHints } from './impact.mjs';
 
 const [main, upstream, mode = '--inspect'] = process.argv.slice(2);
 if (!main || !upstream || !['--inspect', '--prepare', '--stage'].includes(mode)) {
@@ -19,6 +20,7 @@ const summary = [
   '', '### 按独立记录合并', '', list(adapted),
   '', '### 未解决的冲突', '', list(blocked.filter(p => conflicts.includes(p))),
   '', '### 无冲突但需核对的受保护路径', '', list(blocked.filter(p => !conflicts.includes(p))), '',
+  ...reviewHints([...report.changed, ...conflicts, ...blocked]),
 ];
 if (state === 'review') {
   summary.push('在包含两个提交的本地仓库中继续。Git 会暂存无冲突的改动，脚本再应用已核对的处理结果。检查受保护路径后才能提交。', '',
@@ -36,7 +38,7 @@ if (mode === '--prepare') {
     const sha = git('commit-tree', report.tree, '-p', report.main, '-p', report.upstream,
       '-m', 'Merge upstream ' + report.upstream.slice(0, 12) + ' for compatibility review');
     if (git('show', '-s', '--format=%P', sha) !== report.main + ' ' + report.upstream) throw Error('Parent check failed');
-    output.push('head_sha=' + sha);
+    output.push('main_sha=' + report.main, 'head_sha=' + sha);
   }
   appendFileSync(GITHUB_OUTPUT, output.join('\n') + '\n');
 }
