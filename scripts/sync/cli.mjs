@@ -38,7 +38,7 @@ if (mode === '--prepare') {
     const sha = git('commit-tree', report.tree, '-p', report.main, '-p', report.upstream,
       '-m', 'Merge upstream ' + report.upstream.slice(0, 12) + ' for compatibility review');
     if (git('show', '-s', '--format=%P', sha) !== report.main + ' ' + report.upstream) throw Error('Parent check failed');
-    output.push('head_sha=' + sha);
+    output.push('main_sha=' + report.main, 'head_sha=' + sha);
   }
   appendFileSync(GITHUB_OUTPUT, output.join('\n') + '\n');
 }

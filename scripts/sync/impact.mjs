@@ -2,6 +2,20 @@
 // derive commands from incoming filenames, and never narrow the full CI suite.
 const contracts = [
   {
+    name: '存储与运行环境',
+    affected: /^(?:worker|apis\/(?:favorite-api|dandan-api)|compat\/storage-policy|utils\/(?:cache-util|redis-util|local-redis-util|comment-cache-store|danmu-util))\.js$/,
+    focus: '核对查询与收藏旧键、断连只读、分段与格式缓存的代次和移动端降级。',
+    modules: ['compat/storage-policy.js'],
+    tests: ['compat/storage-policy', 'configs/cache-persistence', 'utils/comment-cache-store'],
+  },
+  {
+    name: '配置目录与脱敏',
+    affected: /^(?:configs\/(?:envs|globals)|compat\/config-schema|apis\/system-api|utils\/pipeline-trace)\.js$/,
+    focus: '检查默认值、旧名称、访问权限和配置示例，运行 node scripts/config-example.mjs --check。',
+    modules: ['compat/config-schema.js'],
+    tests: ['compat/config-schema', 'configs/envs', 'utils/pipeline-trace'],
+  },
+  {
     name: '红果 · HONGGUO-001',
     affected: /^(?:sources\/hongguo(?:[-/].*)?\.js|compat\/providers\/(?:hongguo|search-pages)\.js)$/,
     focus: '检查合集过滤、翻页游标、网页与 App 集号合并、并发缓存。',
