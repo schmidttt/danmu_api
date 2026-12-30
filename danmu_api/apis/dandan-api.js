@@ -1,14 +1,15 @@
+import { snapshotTargets, dispatchSnapshot, retainUntilSettled } from '../compat/storage-policy.js';
 import { globals } from '../configs/globals.js';
 import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, httpFailureContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
-import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
-import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-util.js";
+import { updateRedisCaches } from "../utils/redis-util.js";
+import { updateLocalRedisCaches } from "../utils/local-redis-util.js";
 import {
     setCommentCache, upgradeCommentCache, getCommentCacheEpoch, isCommentCacheReusable, buildFormatCacheKey, setFormattedCommentCache,
     addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
-    getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
+    getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap,
     updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError,
     createRecoveryMatchCache
 } from "../utils/cache-util.js";
@@ -115,20 +116,10 @@ let searchPersistTimer = null;
 let searchPersistPromise = null;
 let searchPersistRequested = false;
 
-async function persistSearchBackendsParallel() {
-  const tasks = [];
-  if (globals.localCacheValid) {
-    tasks.push(updateLocalCaches().catch(error => log('warn', `[cache] 后台本地文件缓存写入失败: ${error?.message || error}`)));
-  }
-  if (globals.redisValid) {
-    tasks.push(updateRedisCaches().catch(error => log('warn', `[cache] 后台 Upstash 缓存写入失败: ${error?.message || error}`)));
-  }
-  if (globals.localRedisValid) {
-    tasks.push(updateLocalRedisCaches().catch(error => log('warn', `[cache] 后台本地 Redis 缓存写入失败: ${error?.message || error}`)));
-  }
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
+function persistSearchBackendsParallel(targets = snapshotTargets(globals, 'search')) {
+  return dispatchSnapshot(targets, {
+    file: updateLocalCaches, upstash: updateRedisCaches, localRedis: updateLocalRedisCaches,
+  }, (backend, error) => log('warn', '[cache] 后台 ' + backend + ' 缓存写入失败: ' + (error?.message || error)));
 }
 
 function startCoalescedSearchPersist() {
@@ -147,8 +138,8 @@ function startCoalescedSearchPersist() {
 }
 
 async function persistSearchCachesOptimized() {
-  const hasAnyBackend = globals.localCacheValid || globals.redisValid || globals.localRedisValid;
-  if (!hasAnyBackend) return;
+  const targets = snapshotTargets(globals, 'search');
+  if (!targets.length) return;
 
   if (globals.deployPlatform === 'node') {
     searchPersistRequested = true;
@@ -162,14 +153,7 @@ async function persistSearchCachesOptimized() {
     return;
   }
 
-  const lifecycleContext = getActiveLifecycleContext();
-  if (typeof lifecycleContext?.waitUntil === 'function') {
-    try {
-      lifecycleContext.waitUntil(persistSearchBackendsParallel());
-      return;
-    } catch {}
-  }
-  await persistSearchBackendsParallel();
+  await retainUntilSettled(getActiveLifecycleContext(), persistSearchBackendsParallel(targets));
 }
 
 export async function flushPendingSearchPersistence() {
@@ -1536,6 +1520,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     const persistStartedAt = Date.now();
 
     // 如果有新的anime获取到，异步防抖/并行更新持久化缓存，避免阻塞响应
+    // 即使源超时，已返回的分集 ID 仍需跨实例可查。完整搜索结果由下方 cacheable 单独保护。
     if (curAnimes.length !== 0) {
       await persistSearchCachesOptimized();
     }
@@ -4727,14 +4712,9 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       }
     }
 
-    if (globals.localCacheValid && animeId) {
-        writeCacheToFile('lastSelectMap', JSON.stringify(Object.fromEntries(globals.lastSelectMap)));
-    }
-    if (globals.redisValid && animeId) {
-        setRedisKey('lastSelectMap', globals.lastSelectMap).catch(e => log("error", "[system] [LogVar-API] Redis set error", e));
-    }
-    if (globals.localRedisValid && animeId) {
-        setLocalRedisKey('lastSelectMap', globals.lastSelectMap);
+    if (animeId) {
+      const write = persistSearchBackendsParallel(snapshotTargets(globals, 'preference'));
+      if (globals.deployPlatform !== 'node') await retainUntilSettled(getActiveLifecycleContext(), write);
     }
   }
 
@@ -4809,14 +4789,14 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   });
   const response = await formatDanmuResponse(responseData, queryFormat, {
     resourceKey: `comment:${commentId}`,
-    cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+    cacheKey: (!segmentFlag && !usedStaleFallback && (sharedFlight || cacheGeneration !== null)) ? cacheKey : undefined,
     cacheEpoch,
     danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
     skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
   });
 
   if (!segmentFlag && !usedStaleFallback && !sharedFlight && danmus.length > 0) {
-    if (canUpgrade) {
+    if (canUpgrade && cacheGeneration !== null) {
       const isMergedUrl = Boolean(url && url.includes(MERGE_DELIMITER));
       scheduleCommentFullUpgrade({
         cacheKey,
@@ -4844,7 +4824,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
           return adjusted;
         },
       });
-    } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+    } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
   }
   return response;
 }
@@ -5142,14 +5122,14 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: cleanUrl,
-      cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+      cacheKey: (!segmentFlag && !usedStaleFallback && (sharedFlight || cacheGeneration !== null)) ? cacheKey : undefined,
       cacheEpoch,
       danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
       skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
     if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
-      if (canUpgrade) {
+      if (canUpgrade && cacheGeneration !== null) {
         scheduleCommentFullUpgrade({
           cacheKey,
           generation: cacheGeneration,
@@ -5166,7 +5146,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
             return applyOffset(fullList, singleUrlOffset);
           },
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
     }
     return response;
   } catch (error) {
@@ -5375,14 +5355,14 @@ export async function getSegmentComment(segment, queryFormat) {
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
-      cacheKey: !usedStaleFallback ? cacheKey : undefined,
+      cacheKey: !usedStaleFallback && (sharedFlight || cacheGeneration !== null) ? cacheKey : undefined,
       cacheEpoch,
       danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
       skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
     if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
-      if (canUpgrade) {
+      if (canUpgrade && cacheGeneration !== null) {
         scheduleCommentFullUpgrade({
           cacheKey,
           generation: cacheGeneration,
@@ -5391,7 +5371,7 @@ export async function getSegmentComment(segment, queryFormat) {
           expectedEpoch: cacheEpoch,
           estimatedCommentCount: danmus.length,
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      } else if (cacheGeneration !== null) persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
     }
     return response;
   } catch (error) {

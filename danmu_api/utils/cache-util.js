@@ -1,3 +1,4 @@
+import { queryCacheKeys } from '../compat/storage-policy.js';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js'
 import { Anime } from "../models/dandan-model.js";
@@ -570,6 +571,10 @@ export function setCommentCache(videoUrl, comments, options = {}) {
         }
     }
 
+    // A late Lite response or a below-threshold retry must not evict a usable Full entry.
+    const current = globals.commentCache.get(videoUrl);
+    if (current?.tier === 'full' && isCommentCacheReusable(current.comments?.length)
+        && (options.tier === 'lite' || !isCommentCacheReusable(comments?.length))) return null;
     staleCommentFallbackMap.delete(videoUrl);
     const tier = options.tier === 'lite' ? 'lite' : 'full';
     const generation = ++commentCacheGeneration;
@@ -1097,9 +1102,7 @@ export function cleanupExpiredIPs(currentTime) {
   }
 }
 
-export const queryCacheKeys = [
-  'animes', 'episodeIds', 'episodeNum', 'reqRecords', 'lastSelectMap', 'todayReqNum', 'pipelineTraces'
-];
+export { queryCacheKeys };
 
 // 请求记录先去重再截断：同一 requestId 只保留最新一条，无 requestId 的记录不参与去重
 function restoreRequestRecords(list) {

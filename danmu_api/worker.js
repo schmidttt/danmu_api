@@ -1,3 +1,4 @@
+import { snapshotTargets } from './compat/storage-policy.js';
 import { Globals } from './configs/globals.js';
 import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
@@ -758,22 +759,21 @@ function detectDeployPlatform(env) {
 }
 
 // 请求记录与详情必须同批落盘，避免重启后出现有详情但无请求记录；失败不影响请求结果
-const REQUEST_RECORD_PERSIST_KEYS = { keys: ['reqRecords', 'todayReqNum', 'pipelineTraces'] };
+const traceWriters = {
+  file: ['./utils/cache-util.js', 'updateLocalCaches'],
+  upstash: ['./utils/redis-util.js', 'updateRedisCaches'],
+  localRedis: ['./utils/local-redis-util.js', 'updateLocalRedisCaches'],
+};
 let tracePersistTimer = null;
 let tracePersistPromise = null;
 let tracePersistRequested = false;
 
 async function persistRequestSnapshot() {
-  const backends = [
-    ['file', globals.localCacheValid, './utils/cache-util.js', 'updateLocalCaches'],
-    ['upstash', globals.redisValid, './utils/redis-util.js', 'updateRedisCaches'],
-    ['localRedis', globals.localRedisValid, './utils/local-redis-util.js', 'updateLocalRedisCaches'],
-  ];
-  for (const [backend, enabled, modulePath, method] of backends) {
-    if (!enabled) continue;
+  for (const { backend, keys } of snapshotTargets(globals, 'trace')) {
+    const [modulePath, method] = traceWriters[backend];
     try {
       const module = await import(modulePath);
-      const result = await module[method](REQUEST_RECORD_PERSIST_KEYS);
+      const result = await module[method]({ keys });
       if (result === false) log('warn', `[system] [trace] ${backend} 详情落盘未执行`);
     } catch (error) {
       log('warn', `[system] [trace] ${backend} 详情落盘失败: ${error.message}`);

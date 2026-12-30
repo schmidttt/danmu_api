@@ -1,3 +1,4 @@
+import { storageCapabilities, snapshotTargets } from '../compat/storage-policy.js';
 import { globals, isLocalDeployPlatform } from '../configs/globals.js';
 import { getSearchCache, setSearchCache, updateLocalCaches, removeRelatedSearchCaches, resolveAnimeByIdFromDetailStore } from '../utils/cache-util.js';
 import { jsonResponse } from '../utils/http-util.js';
@@ -22,7 +23,7 @@ import { createFavoriteSchedule } from '../utils/favorite-schedule-util.js';
 const favoriteRefreshLocks = new Set();
 
 export function isFavoriteStorageSupported() {
-  return globals.deployPlatform === 'node' || globals.redisValid === true;
+  return storageCapabilities(globals).favorites;
 }
 
 function favoriteStorageUnavailableResponse() {
@@ -84,10 +85,12 @@ function restoreOriginalEpisodeCounts(animes, detailsMap) {
 }
 
 export async function persistFavorites() {
-  if (globals.localCacheValid) await updateLocalCaches();
-  if (globals.redisValid) {
-    const { updateRedisCaches } = await import('../utils/redis-util.js');
-    await updateRedisCaches();
+  for (const { backend, keys } of snapshotTargets(globals, 'favorites')) {
+    if (backend === 'file') await updateLocalCaches({ keys });
+    else {
+      const { updateRedisCaches } = await import('../utils/redis-util.js');
+      await updateRedisCaches({ keys });
+    }
   }
 }
 

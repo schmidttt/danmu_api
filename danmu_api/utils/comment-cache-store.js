@@ -1,3 +1,4 @@
+import { storageCapabilities } from '../compat/storage-policy.js';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 import { base64ToBytes, bytesToBase64 } from './codec-util.js';
@@ -217,23 +218,15 @@ function isTimestampWithinRetention(ts) {
 }
 
 function canUseDiskCommentCache() {
-  return isNodeRuntime()
-    && globals.deployPlatform === 'node'
-    && globals.localCacheValid === true
-    && globals.localCacheEnabled !== false;
+  return isNodeRuntime() && storageCapabilities(globals).comments.file;
 }
 
 function canUseLocalRedisCommentCache() {
-  return isNodeRuntime()
-    && globals.deployPlatform === 'node'
-    && globals.localRedisValid === true
-    && Boolean(globals.localRedisUrl);
+  return isNodeRuntime() && storageCapabilities(globals).comments.localRedis;
 }
 
 function canUseUpstashCommentCache() {
-  return globals.redisValid === true
-    && Boolean(globals.redisUrl)
-    && Boolean(globals.redisToken);
+  return storageCapabilities(globals).comments.upstash;
 }
 
 async function getDiskCacheDir() {
@@ -525,10 +518,11 @@ export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey) {
   if (!entry || entry.tier !== 'full') return null;
   const l2 = await readPersistedFormattedCache(cacheKey, formatCacheKey);
   if (!l2) return null;
-  setFormattedCommentCache(cacheKey, formatCacheKey, l2, {
+  const stored = setFormattedCommentCache(cacheKey, formatCacheKey, l2, {
     tier: 'full',
     expectedGeneration: entry.generation,
   });
+  if (!stored) return null;
   return {
     result: l2,
     tier: 'full',
