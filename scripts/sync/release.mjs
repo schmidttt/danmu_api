@@ -87,10 +87,10 @@ export function assess(input, evidence) {
     ]]]),
     docker: passed(docker, input, 'docker-image.yml', ['ubuntu-24.04, linux/amd64', 'ubuntu-24.04-arm, linux/arm64']
       .map(label => ['validate (' + label + ')', ['Build Docker image without publishing', 'Smoke-test image imports']])),
-    preview: previewStatus(status, head) === 'ready' && preview?.sha === head &&
+    preview: pinned && previewStatus(status, head) === 'ready' && preview?.sha === head &&
       Number.isSafeInteger(preview.id) && deploymentUrl.test(preview.url),
-    anonymous: preview?.sha === head && preview?.smoke === true,
-    rollback: rollback?.sha === main && Number.isSafeInteger(rollback.id) && rollback.id !== preview?.id &&
+    anonymous: pinned && preview?.sha === head && preview?.smoke === true,
+    rollback: pinned && rollback?.sha === main && Number.isSafeInteger(rollback.id) && rollback.id !== preview?.id &&
       deploymentUrl.test(rollback.url) && rollback.url !== preview?.url && rollback.smoke === true,
   };
   const missing = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);

@@ -126,3 +126,13 @@ test('count only the latest observation per head and distinguish unreviewed runs
   }), { candidates: 3, pending: 1, judged: 2, falsePositive: 1, falseNegative: 1, rollbacks: 1 });
   assert.throws(() => tally([row], { [head]: {} }));
 });
+
+test('missing workflow outputs produce a blocked observation without consulting GitHub', async () => {
+  for (const incomplete of [{}, { ...input, main: undefined }, { ...input, upstream: '' }, { ...input, head: undefined }]) {
+    const evidence = await collect(incomplete, assert.fail, assert.fail, assert.fail);
+    const result = assess(incomplete, evidence);
+    assert.equal(result.decision, 'blocked');
+    assert.ok(result.missing.includes('rollback') && result.missing.includes('preview'));
+    assert.equal(result.allowMerge, false);
+  }
+});
