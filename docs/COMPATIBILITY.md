@@ -1,6 +1,6 @@
 # 弹幕 API 的兼容性与上游同步
 
-2026-12-30 · 评估基线为 [下游 v1.23.0](https://github.com/schmidttt/danmu_api/commit/11b2635532d6a49641c1966c2ba7118e2bc97779) 和 [上游 81c7bb1](https://github.com/huangxd-/danmu_api/commit/81c7bb17c7fb27c6f58a8236e7b0a8bd771fc719)。两者存在共同历史。基线时上游已合入，下文的候选改动尚未在生产启用。
+2026-12-30 · 评估基线为 [下游 v1.23.0](https://github.com/schmidttt/danmu_api/commit/11b2635532d6a49641c1966c2ba7118e2bc97779) 和 [上游 81c7bb1](https://github.com/huangxd-/danmu_api/commit/81c7bb17c7fb27c6f58a8236e7b0a8bd771fc719)。两者存在共同历史。第一阶段已通过 [PR #32](https://github.com/schmidttt/danmu_api/pull/32) 上线。下文保留当时的基线和实验。第二阶段的职责划分、接入示例与回退方式见[来源适配与剧集匹配维护指南](PROVIDER_COMPATIBILITY.md)。
 
 ## 结论
 

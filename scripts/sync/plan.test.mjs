@@ -141,3 +141,28 @@ test('preview status must belong to the exact candidate and configured project',
   assert.equal(check({ ...ok, target_url: 'https://vercel.com/other/danmu-api/Ab1' }), 'unknown');
   assert.equal(previewStatus({ sha, statuses: [ok] }, 'b'.repeat(40)), 'unknown');
 });
+
+test('inspection maps clean and conflicting files to compatible modules and runnable tests once', t => {
+  const source = 'danmu_api/sources/hongguo.js';
+  const { invoke, inspect } = fixture(t, { [source]: 'base' }, { [source]: 'ours' }, {
+    [source]: 'theirs', 'danmu_api/sources/maiduidui-web.js': 'new',
+    'danmu_api/apis/dandan-api.js': 'new', 'danmu_api/sources/registry.js': 'new',
+  });
+  const report = invoke('--inspect');
+  assert.equal(inspect().state, 'review');
+  for (const name of ['HONGGUO-001', '埋堆堆', 'MATCH-001', 'SEARCH-001']) assert.ok(report.includes(name));
+  const command = report.split('\n').find(line => line.startsWith('node --test '));
+  const tests = command.split(' ').slice(3);
+  assert.ok(tests.length >= 10);
+  assert.equal(new Set(tests).size, tests.length);
+  for (const filename of tests) {
+    const file = new URL('../../' + filename, import.meta.url);
+    assert.ok(readFileSync(file, 'utf8').length, filename);
+  }
+});
+
+test('an unrelated change does not trigger compatibility hints or change the draft decision', t => {
+  const { invoke, inspect } = fixture(t, {}, {}, { 'docs/notes.md': 'notes' });
+  assert.equal(inspect().state, 'draft');
+  assert.doesNotMatch(invoke('--inspect'), /兼容性核对建议/);
+});

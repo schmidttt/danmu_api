@@ -1,5 +1,7 @@
 // Keep the existing app transport and apply the upstream web search policy independently.
 import MaiduiduiSource from './maiduidui.js';
+import { createSearchGate } from '../compat/providers/search-gate.js';
+import { nativeSearchGroups, webSearchGroups } from '../compat/providers/maiduidui.js';
 import { globals } from '../configs/globals.js';
 import { runChannelFallback, parseSourceChannels } from '../utils/source-channels.js';
 import { httpPost } from '../utils/http-util.js';
@@ -18,37 +20,12 @@ const SEARCH_EMPTY_RETRY_DELAYS_MS = [1000, 2500, 5000, 8000];
 const SEARCH_REQUEST_TIMEOUT_MS = 8000;
 
 // Share the web rate limit across instances. Queued calls still observe the request budget.
-const MIN_INTERVAL_MS = 1500;
-const COOLDOWN_MS = 90000;
-let cooldownUntil = 0;
-let lastFinished = 0;
-let queue = Promise.resolve();
-
-function requestSearch(send) {
-  const request = queue.then(async () => {
-    throwIfRequestCancelled();
-    const now = Date.now();
-    if (now < cooldownUntil) return null;
-    const elapsed = now - lastFinished;
-    if (elapsed >= 0 && elapsed < MIN_INTERVAL_MS) await waitForRequestDelay(MIN_INTERVAL_MS - elapsed);
-    try {
-      const response = await send();
-      if ([403, 429].includes(Number(response?.statusCode ?? response?.status))) {
-        cooldownUntil = Date.now() + COOLDOWN_MS;
-        return null;
-      }
-      return response;
-    } catch (error) {
-      if (!/status: (403|429)\b/.test(error?.message)) throw error;
-      cooldownUntil = Date.now() + COOLDOWN_MS;
-      return null;
-    } finally {
-      lastFinished = Date.now();
-    }
-  });
-  queue = request.catch(() => {});
-  return request;
-}
+const requestSearch = createSearchGate({
+  intervalMs: 1500,
+  cooldownMs: 90_000,
+  isLimited: (response, error) => [403, 429].includes(Number(response?.statusCode ?? response?.status))
+    || /status: (403|429)\b/.test(error?.message),
+});
 
 export default class MaiduiduiWebSource extends MaiduiduiSource {
   getWebSearchHeaders(keyword) {
@@ -64,35 +41,14 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
     };
   }
 
-  mapSearchItems(vodList, animes) {
-    for (const vodItem of Array.isArray(vodList) ? vodList : []) {
-      if (!vodItem?.name || !vodItem?.uuid) continue;
-      if (typeof vodItem.vodType !== "number"
-        && (typeof vodItem.vodType !== "string" || !vodItem.vodType.trim())) continue;
-      const vodType = Number(vodItem.vodType);
-      // 仅保留映射表中的正剧、电影和综艺；未收录的类型（如短视频/花絮 3）直接过滤。
-      if (!Number.isInteger(vodType) || !Object.prototype.hasOwnProperty.call(MaiduiduiSource.VOD_TYPE_MAP, vodType)) continue;
-      animes.push({
-        name: vodItem.name,
-        type: MaiduiduiSource.VOD_TYPE_MAP[vodType],
-        year: vodItem.yearName || null,
-        img: vodItem.downImage,
-        url: vodItem.uuid
-      });
-    }
-    return animes;
-  }
-
   async searchNative(keyword) {
     throwIfRequestCancelled();
     const path = "/searchApi/search/getAllSearchResult4820.action";
     const response = await httpPost(this.domain + path, JSON.stringify(this.getPlayload(path, { keyWord: keyword })), {
       headers: this.headers, timeout: SEARCH_REQUEST_TIMEOUT_MS, allow_redirects: false, retries: 0,
     });
-    const data = typeof response?.data === 'string' ? JSON.parse(response.data) : response?.data;
-    if (Number(data?.msgType) !== 0 || !Array.isArray(data.data)) return null;
     const results = [];
-    for (const group of data.data) this.mapSearchItems(group?.vodList, results);
+    for (const group of nativeSearchGroups(response?.data)) this.mapSearchItems(group?.vodList, results);
     return results.length ? results : null;
   }
 
@@ -113,7 +69,7 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
     try {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
-      let data;
+      let groups;
       let requestCount = 0;
       const maxAttempts = SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -143,14 +99,8 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
           return [];
         }
 
-        data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-        if (data?.msgType !== 0) {
-          throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
-        }
-        if (!Array.isArray(data?.data?.searchResultList)) {
-          throw new Error("搜索响应缺少有效的 searchResultList 数组");
-        }
-        const hasSearchItems = data.data.searchResultList.some(typeItem =>
+        groups = webSearchGroups(response.data);
+        const hasSearchItems = groups.some(typeItem =>
           Array.isArray(typeItem?.resultData) && typeItem.resultData.length > 0
         );
         if (hasSearchItems) break;
@@ -163,7 +113,7 @@ export default class MaiduiduiWebSource extends MaiduiduiSource {
       }
 
       const animes = [];
-      for (const item of data.data.searchResultList) this.mapSearchItems(item?.resultData, animes);
+      for (const item of groups) this.mapSearchItems(item?.resultData, animes);
 
       const retryNote = requestCount > 1 ? `（空结果重试 ${requestCount - 1} 次后恢复）` : "";
       log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果${retryNote}`);
