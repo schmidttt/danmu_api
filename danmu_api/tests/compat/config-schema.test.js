@@ -48,3 +48,19 @@ test('非管理配置不能返回 AI 地址和凭据，管理端可编辑原始�
   assert.equal(admin.originalEnvVars.AI_API_KEY, 'fake#key');
   assert.equal(Globals.envs.aiBaseUrl, endpoint);
 });
+
+test('upstream provider and Lite defaults coexist with fork controls and masked AI endpoints', () => {
+  const defaults = Envs.load({});
+  assert.equal(defaults.aiProvider, 'openai');
+  assert.equal(defaults.danAnyMode, 'lite');
+  assert.equal(defaults.commentCacheMinCount, 1);
+  assert.equal(defaults.youkuConcurrency, 16);
+  assert.deepEqual(defaults.sourceOrderArr, ['tencent','iqiyi','youku','imgo','bilibili','migu']);
+  for (const provider of ['jev', 'gemini-decision']) {
+    const v = Envs.load({ AI_PROVIDER: provider, DAN_ANY_MODE: ' AUTO ', AI_BASE_URL: 'https://private.example.invalid/test' });
+    assert.equal(v.aiProvider, provider);
+    assert.equal(v.danAnyMode, 'auto');
+    assert.equal(v.envVarConfig.AI_BASE_URL.sensitive, true);
+    assert.match(Envs.accessedEnvVars.get('AI_BASE_URL'), /^\*+$/);
+  }
+});
