@@ -195,3 +195,19 @@ test('recheck immutable head, base, upstream, deployments, reviewer holds and jo
   assert.deepEqual(await attempt(() => {}, true), ['review', [['ready','17']]]);
   assert.equal(await promote(input, 'off', { collect: proof }), 'review');
 });
+
+test('protected Vercel checks require exact version and retain anonymous application authorization', async () => {
+  const seen = [];
+  const request = async (target, options) => {
+    seen.push([target.origin, target.search, options.credentials, options.redirect, options.headers]);
+    if (target.pathname === '/') return new Response('ok', { headers: { 'content-type': 'text/html' } });
+    if (target.pathname === '/api/config') return Response.json(version);
+    return Response.json({ errorCode: 401, success: false }, { status: 401 });
+  };
+  const options = { protection: 'example-only', expectedVersion: version.version };
+  assert.equal(await smoke(url(1), request, options), true);
+  assert.deepEqual(seen, Array(4).fill([url(1), '', 'omit', 'error', { 'x-vercel-protection-bypass': 'example-only' }]));
+  assert.equal(await smoke(url(1), request, { ...options, expectedVersion: '0.0.1' }), false);
+  assert.equal(await smoke(url(1) + '.invalid', assert.fail, options), false);
+  assert.equal(await smoke(url(1), async () => Response.redirect('https://vercel.com/'), options), false);
+});

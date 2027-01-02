@@ -342,6 +342,7 @@ jobs:
         id: evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           MAIN_SHA: ${{ needs.sync_with_upstream.outputs.main_sha }}
           UPSTREAM_SHA: ${{ needs.sync_with_upstream.outputs.upstream_sha }}
           HEAD_SHA: ${{ needs.sync_with_upstream.outputs.head_sha }}
@@ -380,6 +381,7 @@ jobs:
       - name: Revalidate PR, CI, both deployments and pinned commits before merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           MAIN_SHA: ${{ needs.sync_with_upstream.outputs.main_sha }}
           UPSTREAM_SHA: ${{ needs.sync_with_upstream.outputs.upstream_sha }}
           HEAD_SHA: ${{ needs.sync_with_upstream.outputs.head_sha }}
@@ -388,3 +390,41 @@ jobs:
           TEST_RUN_ID: ${{ needs.sync_with_upstream.outputs.test_run_id }}
           DOCKER_RUN_ID: ${{ needs.sync_with_upstream.outputs.docker_run_id }}
         run: node scripts/sync/promote.mjs
+
+  verify_only:
+    name: Verify protected deployments without publishing
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'schmidttt/danmu_api' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (startsWith(github.ref, 'refs/heads/refactor/') || startsWith(github.ref, 'refs/heads/review/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Confirm preview and production versions and application authorization
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { verifyDeployment } from './scripts/sync/observe.mjs';
+          const main = execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+          for (const [env, sha] of [['Preview', process.env.GITHUB_SHA], ['Production', main]]) {
+            const check = await verifyDeployment(env, sha);
+            const result = check?.smoke ? 'passed' : 'failed';
+            console.log(env, sha.slice(0, 12), check?.id ?? 'unverified', check?.expectedVersion ?? 'unknown', result);
+            if (!check?.smoke) process.exitCode = 1;
+          }
+          JS

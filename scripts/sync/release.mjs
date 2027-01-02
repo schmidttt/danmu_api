@@ -46,17 +46,23 @@ export function trustedDeployment(deployment, status, sha, environment) {
   return { id: deployment.id, sha, url: new URL(status.environment_url).origin };
 }
 
-export async function smoke(origin, request = fetch) {
+// The platform credential is only sent to the exact Vercel deployment. No application
+// token, cookies, query-string credentials or redirects are accepted by this probe.
+export async function smoke(origin, request = fetch, { protection, expectedVersion } = {}) {
   if (typeof origin !== 'string' || !deploymentUrl.test(origin)) return false;
   const get = path => request(new URL(path, origin), {
     redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(8000),
+    ...(protection ? { headers: { 'x-vercel-protection-bypass': protection } } : {}),
   });
   try {
     const home = await get('/');
     if (home.status !== 200 || !home.headers.get('content-type')?.includes('text/html')) return false;
     await home.body?.cancel();
     const config = await get('/api/config');
-    if (config.status !== 200 || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test((await config.json())?.version)) return false;
+    if (config.status !== 200) return false;
+    const { version } = await config.json();
+    if (expectedVersion !== undefined && version !== expectedVersion) return false;
+    if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) return false;
     for (const path of ['/api/v2/search/anime', '/api/cache/animes']) {
       const res = await get(path);
       if (res.status !== 401) return false;

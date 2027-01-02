@@ -1,4 +1,4 @@
-// Run exclusively from the original main checkout in a separate read-only job.
+// Automated decisions run on pinned main. Manual verification is read-only.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -18,7 +18,27 @@ function api(path) {
 
 const id = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
 
-export async function collect(input, get = api, git = args => read('git', args), probe = smoke) {
+export async function verifyDeployment(environment, sha, get = api, git = args => read('git', args), probe) {
+  if (!validSha(sha) || !['Preview', 'Production'].includes(environment)) return null;
+  const local = path => get(repo + '/' + path);
+  // Never pin the rollback check to a historical deployment that happens to be green.
+  const filter = environment === 'Preview' ? '&sha=' + sha : '';
+  const record = local('deployments?environment=' + environment + filter + '&per_page=1')?.[0];
+  if (!Number.isSafeInteger(record?.id) || record.id <= 0) return null;
+  const status = local('deployments/' + record.id + '/statuses?per_page=1')?.[0];
+  const proof = trustedDeployment(record, status, sha, environment);
+  if (!proof) return null;
+  if (probe) return { ...proof, smoke: await probe(proof.url) };
+  const source = git(['show', sha + ':danmu_api/configs/globals.js']);
+  const versions = [...(source || '').matchAll(/^ *VERSION: ['"]([\w.+-]+)['"],? *$/gm)];
+  const expectedVersion = versions.length === 1 ? versions[0][1] : null;
+  const ok = Boolean(expectedVersion) && await smoke(proof.url, fetch, {
+    expectedVersion, protection: process.env.VERCEL_AUTOMATION_BYPASS_SECRET,
+  });
+  return { ...proof, smoke: ok, expectedVersion };
+}
+
+export async function collect(input, get = api, git = args => read('git', args), probe) {
   const { main, upstream, head, branch, number, testId, dockerId } = input;
   if (input.repository !== repo || ![main, upstream, head].every(validSha) ||
       !id(number) || branch !== 'automation/upstream-' + upstream.slice(0, 12) ||
@@ -29,17 +49,7 @@ export async function collect(input, get = api, git = args => read('git', args),
     const path = 'actions/runs/' + runId;
     return { runId, info: local(path), results: local(path + '/jobs?filter=latest&per_page=100') };
   }
-  async function deployment(environment, sha) {
-    // Production must be the latest deployment, not an arbitrary successful historical one.
-    const filter = environment === 'Preview' ? '&sha=' + sha : '';
-    const list = local('deployments?environment=' + environment + filter + '&per_page=1');
-    const record = list?.[0];
-    if (!Number.isSafeInteger(record?.id) || record.id <= 0) return null;
-    const status = local('deployments/' + record.id + '/statuses?per_page=1')?.[0];
-    const proof = trustedDeployment(record, status, sha, environment);
-    if (!proof) return null;
-    return { ...proof, smoke: await probe(proof.url) };
-  }
+  const deployment = (env, sha) => verifyDeployment(env, sha, get, git, probe);
 
   const parents = git(['show', '-s', '--format=%P', head])?.trim();
   const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-abbrev', '--raw', '-z', main, head, '--']);
@@ -62,6 +72,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const input = workflowInput(env);
   const evidence = await collect(input);
   const result = assess(input, evidence);
+  if (!env.VERCEL_AUTOMATION_BYPASS_SECRET && [evidence.preview, evidence.rollback].some(d => d && !d.smoke)) {
+    console.warn('::warning::Deployment smoke failed. For protected deployments check the Actions secret VERCEL_AUTOMATION_BYPASS_SECRET.');
+  }
   const allowed = eligible(input, evidence, env.SYNC_AUTO_MERGE || 'docs');
   appendFileSync(env.GITHUB_OUTPUT, 'eligible=' + Boolean(allowed) + '\n');
   const safeSha = value => validSha(value) ? value : 'unknown';
