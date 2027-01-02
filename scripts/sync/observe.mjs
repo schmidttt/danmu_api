@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { assess, repo, upstreamRepo, smoke, trustedDeployment, validSha } from './release.mjs';
+import { assess, eligible, repo, upstreamRepo, smoke, trustedDeployment, validSha } from './release.mjs';
 
 function read(command, args) {
   try {
@@ -52,12 +52,18 @@ export async function collect(input, get = api, git = args => read('git', args),
   };
 }
 
+export function workflowInput(env) {
+  return { repository: env.GITHUB_REPOSITORY, main: env.MAIN_SHA, upstream: env.UPSTREAM_SHA, head: env.HEAD_SHA,
+    branch: env.SYNC_BRANCH, number: env.PR_NUMBER, testId: env.TEST_RUN_ID, dockerId: env.DOCKER_RUN_ID };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
-  const input = { repository: env.GITHUB_REPOSITORY, main: env.MAIN_SHA, upstream: env.UPSTREAM_SHA, head: env.HEAD_SHA,
-    branch: env.SYNC_BRANCH, number: env.PR_NUMBER, testId: env.TEST_RUN_ID, dockerId: env.DOCKER_RUN_ID };
+  const input = workflowInput(env);
   const evidence = await collect(input);
   const result = assess(input, evidence);
+  const allowed = eligible(input, evidence, env.SYNC_AUTO_MERGE || 'docs');
+  appendFileSync(env.GITHUB_OUTPUT, 'eligible=' + Boolean(allowed) + '\n');
   const safeSha = value => validSha(value) ? value : 'unknown';
   const record = { schema: 1, ...result, main: safeSha(input.main), upstream: safeSha(input.upstream),
     head: safeSha(input.head), previewId: evidence.preview?.id ?? null, rollbackId: evidence.rollback?.id ?? null,
@@ -65,7 +71,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log('release-observation ' + JSON.stringify(record));
   appendFileSync(env.GITHUB_STEP_SUMMARY, [
     '### 发布条件观察（只读）', '',
-    '判断结果 **' + result.decision + '**，范围 **' + result.scope + '**。所有候选仍需确认后合并。',
+    '判断结果 **' + result.decision + '**，范围 **' + result.scope + '**。' + (allowed ? '已交给独立任务复查。' : '保留候选供人工复核。'),
     '', '未通过或未取得的证据为 ' + (result.missing.join(', ') || '无') + '。', '',
     '```json', JSON.stringify(record, null, 2), '```', '',
   ].join('\n'));

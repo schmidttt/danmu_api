@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assess, docsOnly, repo, upstreamRepo, smoke } from './release.mjs';
+import { promote } from './promote.mjs';
+import { assess, eligible, scopeOf, docsOnly, repo, upstreamRepo, smoke } from './release.mjs';
 import { tally } from './outcomes.mjs';
 import { collect } from './observe.mjs';
 
@@ -27,7 +28,7 @@ function responses() {
       event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_attempt: 1,
       path: '.github/workflows/' + (id === 18 ? 'test.yml' : 'docker-image.yml') });
     const names = id === 18 ? ['test'] : ['validate (ubuntu-24.04, linux/amd64)', 'validate (ubuntu-24.04-arm, linux/arm64)'];
-    const steps = id === 18 ? ['Check generated configuration reference', 'Run upstream and downstream tests',
+    const steps = id === 18 ? ['Exercise the integration planner and downstream policies', 'Check generated configuration reference', 'Run upstream and downstream tests',
       'Build and smoke-test standalone Forward widget', 'Replay fork integrations on real Git history'] :
       ['Build Docker image without publishing', 'Smoke-test image imports'];
     put(path + '/jobs?filter=latest&per_page=100', { total_count: names.length, jobs: names.map(name => ({
@@ -135,4 +136,62 @@ test('missing workflow outputs produce a blocked observation without consulting 
     assert.ok(result.missing.includes('rollback') && result.missing.includes('preview'));
     assert.equal(result.allowMerge, false);
   }
+});
+
+async function proof() {
+  const evidence = await sample();
+  Object.assign(evidence.pr, { user: { login: 'github-actions[bot]' }, number: 17,
+    labels: [], requested_reviewers: [], requested_teams: [], review_comments: 0, locked: false, mergeable: true });
+  evidence.status.state = 'success';
+  return evidence;
+}
+
+test('only documentation by default, optional single-source policy never covers mixed changes', async () => {
+  const evidence = await proof();
+  assert.equal(eligible(input, evidence, 'docs'), true);
+  for (const policy of ['off', 'unknown', '', undefined]) assert.equal(scopeOf(diff, policy), null);
+  const source = diff.replace('docs/guide.md', 'danmu_api/sources/bilibili.js');
+  assert.equal(scopeOf(source, 'docs'), null);
+  assert.equal(scopeOf(source, 'docs-and-sources'), 'source');
+  for (const unsafe of [source + diff, source.replace('bilibili', 'hongguo'), source.replace(' M', ' D'),
+    source.replace('100644', '120000'), source.replace('sources/bilibili', 'utils/http-util')]) {
+    assert.equal(scopeOf(unsafe, 'docs-and-sources'), null);
+  }
+  for (const mutation of [
+    { user: { login: 'another' } }, { number: 9 }, { draft: false }, { locked: true },
+    { labels: ['hold'] }, { requested_reviewers: ['alice'] }, { mergeable: null }, { review_comments: 1 },
+  ]) assert.equal(eligible(input, { ...evidence, pr: { ...evidence.pr, ...mutation } }, 'docs'), false);
+});
+
+test('recheck immutable head, base, upstream, deployments, reviewer holds and jobs just before writing', async () => {
+  const attempt = async (change, review = false) => {
+    let n = 0;
+    const events = [];
+    const io = {
+      collect: async () => {
+        const data = await proof();
+        if (++n === 2) {
+          Object.assign(data.pr, { draft: false, mergeable_state: 'clean' });
+          change(data);
+        }
+        return data;
+      },
+      reviews: () => review && n > 1 ? [{}] : [],
+      ready: number => events.push(['ready', number]),
+      merge: (number, sha) => {
+        events.push(['merge', number, sha]);
+        return { merged: true, sha: 'd'.repeat(40) };
+      },
+    };
+    return [await promote(input, 'docs', io), events];
+  };
+  assert.deepEqual(await attempt(() => {}), ['merged ' + 'd'.repeat(40), [['ready','17'],['merge','17',head]]]);
+  for (const change of [
+    e => { e.pr.head.sha = main; }, e => { e.mainNow = head; }, e => { e.upstreamNow = main; },
+    e => { e.rollback.id++; }, e => { e.preview.id += 5; }, e => { e.preview.smoke = false; },
+    e => { e.docker.results.jobs.pop(); }, e => { e.validation.info.conclusion = 'failure'; },
+    e => { e.pr.mergeable_state = 'blocked'; }, e => { e.status.state = 'failure'; },
+  ]) assert.deepEqual(await attempt(change), ['review', [['ready','17']]]);
+  assert.deepEqual(await attempt(() => {}, true), ['review', [['ready','17']]]);
+  assert.equal(await promote(input, 'off', { collect: proof }), 'review');
 });

@@ -2,6 +2,13 @@
 // derive commands from incoming filenames, and never narrow the full CI suite.
 const contracts = [
   {
+    name: 'HTTP 请求与隐私',
+    affected: /^(?:utils\/(?:http-util|request-budget-util|ai-util)|compat\/http-policy)\.js$/,
+    focus: '核对超时取消、签名参数和模型凭据脱敏，检查文本和二进制错误响应。',
+    modules: ['compat/http-policy.js'],
+    tests: ['compat/http-policy', 'utils/http-util', 'utils/ai-util'],
+  },
+  {
     name: '存储与运行环境',
     affected: /^(?:worker|apis\/(?:favorite-api|dandan-api)|compat\/storage-policy|utils\/(?:cache-util|redis-util|local-redis-util|comment-cache-store|danmu-util))\.js$/,
     focus: '核对查询与收藏旧键、断连只读、分段与格式缓存的代次和移动端降级。',

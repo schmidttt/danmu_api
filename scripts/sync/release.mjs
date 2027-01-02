@@ -1,4 +1,4 @@
-// Shadow policy. This module has no GitHub write path, including for documentation.
+// Read-only evidence checks shared by observation and final revalidation.
 import { previewStatus } from './preview.mjs';
 
 export const repo = 'schmidttt/danmu_api';
@@ -69,7 +69,7 @@ export async function smoke(origin, request = fetch) {
   }
 }
 
-export function assess(input, evidence) {
+export function assess(input, evidence, { draft = true } = {}) {
   const { main, upstream, head, branch } = input;
   const { pr, parents, mainNow, upstreamNow, validation, docker, preview, rollback, status } = evidence;
   const pinned = [main, upstream, head].every(validSha) && new Set([main, upstream, head]).size === 3;
@@ -78,11 +78,11 @@ export function assess(input, evidence) {
     main: pinned && mainNow === main,
     upstream: pinned && upstreamNow === upstream,
     candidate: pinned && branch === 'automation/upstream-' + upstream.slice(0, 12) &&
-      pr?.state === 'open' && pr.draft === true && pr.head?.repo?.full_name === repo &&
+      pr?.state === 'open' && pr.draft === draft && pr.head?.repo?.full_name === repo &&
       pr.head.ref === branch && pr.head.sha === head && pr.base?.repo?.full_name === repo &&
       pr.base.ref === 'main' && pr.base.sha === main,
     tests: passed(validation, input, 'test.yml', [['test', [
-      'Check generated configuration reference', 'Run upstream and downstream tests',
+      'Exercise the integration planner and downstream policies', 'Check generated configuration reference', 'Run upstream and downstream tests',
       'Build and smoke-test standalone Forward widget', 'Replay fork integrations on real Git history',
     ]]]),
     docker: passed(docker, input, 'docker-image.yml', ['ubuntu-24.04, linux/amd64', 'ubuntu-24.04-arm, linux/arm64']
@@ -97,4 +97,25 @@ export function assess(input, evidence) {
   const scope = docsOnly(evidence.diff) ? 'docs' : 'review';
   return { mode: 'shadow', allowMerge: false, scope, missing,
     decision: missing.length ? 'blocked' : scope === 'docs' ? 'would-qualify' : 'manual' };
+}
+
+const providerChange = /^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\0danmu_api\/sources\/(bilibili|tencent|youku|iqiyi)\.js\0$/;
+
+export function scopeOf(diff, policy) {
+  if (!['docs', 'docs-and-sources'].includes(policy)) return null;
+  if (docsOnly(diff)) return 'docs';
+  if (policy === 'docs-and-sources' && typeof diff === 'string' && providerChange.test(diff)) return 'source';
+  return null;
+}
+
+export function eligible(input, evidence, policy, draft = true) {
+  const { pr, status } = evidence;
+  return input.repository === repo && /^[1-9]\d*$/.test(input.number) &&
+    String(pr?.number) === input.number && pr?.user?.login === 'github-actions[bot]' &&
+    pr.draft === draft && pr.mergeable === true && pr.locked === false &&
+    Array.isArray(pr.labels) && !pr.labels.length && pr.requested_reviewers?.length === 0 &&
+    pr.requested_teams?.length === 0 && pr.review_comments === 0 &&
+    status?.state === 'success' && status.statuses?.every(s => s.state === 'success') &&
+    Boolean(scopeOf(evidence.diff, policy)) &&
+    assess(input, evidence, { draft }).missing.length === 0;
 }
