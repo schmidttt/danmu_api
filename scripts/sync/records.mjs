@@ -1,3 +1,5 @@
+import { mergeLoonNote } from './source-labels.mjs';
+
 // Only single-line records from known tables and independent imports qualify.
 // Any edit of the same record on both sides, deletion, reordering or unknown
 // syntax leaves the entire file for review. Never evaluate repository code.
@@ -21,6 +23,10 @@ function keyFor(file, line) {
 }
 
 export function mergeRecords(file, base, local, remote) {
+  if (file === 'README.md') {
+    const note = mergeLoonNote(base, local, remote);
+    if (note) return note;
+  }
   const parse = lines => {
     const records = new Map();
     for (const line of lines) {

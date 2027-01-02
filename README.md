@@ -1,40 +1,6 @@
-# schmidttt/danmu_api 维护说明
-
-本仓库长期跟随上游 [`huangxd-/danmu_api`](https://github.com/huangxd-/danmu_api)，上游代码和设计是项目基线；本仓库只补充尚未被上游覆盖、且有测试保护的安全、可靠性、匹配与性能修复。
-
-## 当前维护工作流
-
-1. 每天检查上游 `main`；发现新提交后，以完整上游变更创建独立的 `automation/upstream-<sha>` **Draft PR**，不会自动合并生产分支。
-2. 审查时以上游实现为默认选择，同时逐项确认本仓库的补丁是保留、适配、缩减还是可由上游替代；具体边界记录在 [`DOWNSTREAM_PATCHES.md`](DOWNSTREAM_PATCHES.md)。
-3. 每个升级 PR 都要通过 Node 测试、Docker 构建、Vercel Preview 和代表性功能验证；冲突或验证失败时停止流程，生产分支保持不变。
-4. 只有在人工确认后才合并到 `main`；随后检查生产部署、线上行为和回滚条件。任何检查与部署过程都不得读取或暴露生产凭据。
-5. 后续维护继续沿用这套“上游优先、补丁可验证、流程可回滚”的逻辑，并在上游已覆盖本地修复时及时收敛下游差异。
-
-### 日常使用与结果判断
-
-| 检查结果 | 自动处理 | 需要的人工操作 |
-| --- | --- | --- |
-| 上游无新提交 | 任务成功结束，不创建 PR | 无 |
-| 上游有新提交 | 创建独立 Draft PR，触发 Node 与 Docker 验证，由 Vercel 生成 Preview | 按 [`DOWNSTREAM_PATCHES.md`](DOWNSTREAM_PATCHES.md) 审查补丁，验证 Preview，确认后再合并 |
-| 上游合并冲突或验证失败 | 任务失败并保持 `main` 不变 | 查看运行摘要，在提案分支上人工适配 |
-
-定时任务默认每日约北京时间 05:17 检查，但 GitHub Actions 的排队可能使实际开始时间延后，它不是实时同步。需要立即检查时，在 [Actions 的 Fork Sync Pull Request 页面](https://github.com/schmidttt/danmu_api/actions/workflows/sync_fork.yml) 手动运行即可；手动运行也遵守相同的 Draft PR 和生产保护边界。
-
-### 搜索可靠性补丁
-
-服务端多源检索及跨季扩展使用 `SEARCH_TIMEOUT_MS` 时间预算，默认 18000 毫秒（可配置范围 1000–60000）。配置兜底源时，主搜索最多使用一半预算，其余时间留给必要的兜底；正常请求仍按原源顺序合并结果，不提前截断已经正常运行的快速搜索。超过预算后取消慢源，保留已完成源；不完整搜索不写入完整搜索缓存，也不能覆盖原收藏。
-
-这不是整个播放器请求的硬性时限：缓存持久化、自动匹配的多次搜索及客户端网络耗时不在该单次检索预算内。Forward 的异步上下文兼容层不支持安全隔离，保留原源调度，仅应用完整 HTTP 响应读取超时修复。诊断证据、适用边界和预览验收见 [搜索可靠性审查](SEARCH_RELIABILITY.md)。
-
-### v1.21.1 更新兼容说明
-
-完整审查见 [本轮更新记录](UPSTREAM_REVIEW_v1.21.1.md)。本地弹幕上传、编辑与批量管理用于 Node/Docker 或配置了 Redis 的云端服务；独立 Forward 插件无法直接访问服务器保存的文件，本轮构建保持在线弹幕源可用。未配置 Redis 的云端会跳过本地资源查询。
-
-下面完整保留上游项目说明；除本节明确标注的维护策略外，功能、配置和部署文档均以上游说明及本仓库实际代码为准。
-
----
-
-## 上游项目说明
+> **schmidttt 维护版** · [配置与升级说明](docs/FORK.md) · [默认值](docs/defaults.env.example) · [兼容性说明](docs/COMPATIBILITY.md)
+>
+> 部署前请设置自己的 `TOKEN` 和独立的 `ADMIN_TOKEN`。下文沿用上游示例，请替换示例令牌。本版默认启用腾讯、爱奇艺、优酷、芒果、B 站和咪咕。
 
 <div align="center">
   <img src="https://i.mji.rip/2025/09/27/eedc7b701c0fa5c1f7c175b22f441ad9.jpeg" alt="Clash" width="128" style="border-radius: 16px;" />
@@ -118,8 +84,8 @@ LogVar 弹幕 API 服务器
   - `GET|POST /api/v2/fongmi/danmaku?name={name}&episode={episode}`：FengMi影视api。
   - `GET|POST /danmaku`：兼容FengMi影视弹幕短地址（含 `/danmaku/api/v2/fongmi/danmaku` 兼容形式）；在FengMi自定义弹幕API中直接填写部署根地址（如 `http://192.168.1.7:9321`）也可使用，兼容地址末尾带 `/danmaku` 或 `/danmaku/` 的写法。
   - `GET /api/logs`：获取最近的日志（最多 500 行，格式为 `[时间戳] 级别: 消息`）。
-  - `GET /api/cache/animes`：获取最近的 animes 缓存（系统管理接口，需 ADMIN_TOKEN）。
-  - `POST /api/v2/favorite/add`：新增收藏。手动匹配测试使用 `{ "keyword": "火影忍者" }` 保存搜索关键词及整组搜索结果；同时兼容 `{ "fileName": "火影忍者 S01E01" }`。serverless 未配置 Redis 时，新增、刷新和删除接口返回 `503`，避免写入冷启动后会丢失的内存收藏。
+  - `GET /api/cache/animes`：获取最近的 animes 缓存（系统管理接口，需 `ADMIN_TOKEN`）。
+  - `POST /api/v2/favorite/add`：新增收藏。手动匹配测试使用 `{ "keyword": "火影忍者" }` 保存搜索关键词及整组搜索结果；同时兼容 `{ "fileName": "火影忍者 S01E01" }`。
   - `GET /api/v2/favorite/list`：获取收藏摘要列表，包含收藏关键词、来源、总集数、首条搜索结果图片、收藏时间及最近刷新时间；响应中的 `favoriteSupported` 表示当前部署是否具备持久化收藏能力。
   - `POST /api/v2/favorite/refresh`：使用 `{ "keyword": "火影忍者" }` 强制重新搜索并更新收藏缓存。
   - `POST /api/v2/favorite/schedule`：设置或关闭收藏的定时刷新（仅 Node/Docker 部署可用）。设置使用 `{ "keyword": "火影忍者", "schedule": { "frequency": "daily", "time": "03:00" } }`；每周模式需额外传 `"weekday": 1-7`（周一至周日），例如 `{ "frequency": "weekly", "time": "03:00", "weekday": 1 }`。关闭使用 `{ "keyword": "火影忍者", "schedule": null }`。固定按北京时间（`Asia/Shanghai`）执行，serverless 平台返回 `501`。
@@ -138,7 +104,7 @@ LogVar 弹幕 API 服务器
   - **ASS 格式说明**：`?format=ass` 返回 `text/x-ssa; charset=utf-8` 字幕文本，使用 dan-any v3 内置 `generic-ass` 导出器，支持滚动、顶部和底部弹幕；画布可选 720p、1080p 或 4K，默认 1080p，字号、描边、行距和边距按 1080p 基准自动等比缩放，内置字宽估算与轨道碰撞避让，轨道满时跳过溢出弹幕，不嵌入 RAW 注释。样式仅通过 `ASS_*` 环境变量配置，非法值回退默认值；不支持样式查询参数。缓存只保存弹幕，配置变化后会重新渲染。分片地址列表及转换失败时保持 JSON；管理页可导出 `.ass`，Forward widget 不支持 ASS，保持 JSON。
 - **日志记录**：捕获 `console.log`（info 级别）和 `console.error`（error 级别），JSON 内容格式化输出。
 - **永久收藏缓存**：适合《火影忍者》《名侦探柯南》等集数较多、重复搜索耗时较长的剧集。只缓存剧集搜索结果，不缓存弹幕。
-  - `GET /api/v2/favorite/list` 是公开只读接口，无需 token。其他收藏接口在自定义 `TOKEN` 时，必须使用 `/{TOKEN}/api/v2/favorite/...` 或 `/{ADMIN_TOKEN}/api/v2/favorite/...` 形式显式携带 token；使用内置默认 `TOKEN` 且未开启管理员限制时可省略 token。配置 `FAVORITE_REQUIRE_ADMIN=true` 后，写入和管理操作仅允许 `ADMIN_TOKEN`。
+  - `GET /api/v2/favorite/list` 是公开只读接口，无需 token。其他收藏接口在自定义 `TOKEN` 时，必须使用 `/{TOKEN}/api/v2/favorite/...` 或 `/{ADMIN_TOKEN}/api/v2/favorite/...` 形式显式携带 token；使用默认 `TOKEN=87654321` 且未开启管理员限制时可省略 token。配置 `FAVORITE_REQUIRE_ADMIN=true` 后，写入和管理操作仅允许 `ADMIN_TOKEN`。
   - 在 UI 的“接口调试 → 弹幕测试 → 手动匹配测试”中输入关键词并搜索，搜索成功后点击“收藏”按钮即可保存整组搜索结果；已收藏时可再次点击按钮取消收藏。
   - 收藏名称和缓存键使用手动搜索框中的原始关键词，例如搜索“火影忍者”即收藏为“火影忍者”；列表图片取第一条搜索结果的图片。
   - 后续搜索或自动匹配命中收藏时直接从永久缓存返回，不再请求外部弹幕源；除精确关键词外，也会使用收藏剧名包含关系匹配同名剧场版、季度等变体。
@@ -172,7 +138,7 @@ LogVar 弹幕 API 服务器
   - 支持链接尾部追加时间偏移，例如：`https://www.iqiyi.com/v_xxx.html@-50`（提前50秒）、`https://v.qq.com/x/cover/xxx.html@%11`（百分比缩放）
 - **弹幕转换功能**：支持通过环境变量配置弹幕转换规则，包括：
   - 将顶部和底部弹幕转换为浮动弹幕（`CONVERT_TOP_BOTTOM_TO_SCROLL`）
-  - 转换弹幕颜色为白色或彩色（`CONVERT_COLOR`），支持自定义颜色池（`COLOR_POOL`）与按时间平滑流转的渐变色带（`GRADIENT_CHANCE`、`GRADIENT_COLORS`）
+  - 转换弹幕颜色为白色或彩色（`CONVERT_COLOR`），支持自定义颜色池（`COLOR_POOL`）
   - 解决部分播放器不支持顶部/底部弹幕和彩色弹幕的问题
   - 增加点赞数显示，先去重再拼接点赞标记，点赞数缩写显示，≥5 才显示，避免低赞干扰
 - **弹幕限制数量**：支持通过环境变量配置等间隔采样弹幕数量。
@@ -218,7 +184,7 @@ LogVar 弹幕 API 服务器
    ```bash
    npm start
    ```
-   服务器将在 `http://{ip}:9321` 运行，可通过环境变量 `TOKEN` 设置访问令牌。Node 服务默认通过 `::` 同时监听 IPv6 和 IPv4；不支持 IPv6 绑定时会自动回退到 `0.0.0.0`。IPv6 地址访问格式为 `http://[IPv6地址]:9321`。若操作系统强制启用了 `IPV6_V6ONLY`，需调整系统网络策略后才能通过同一监听端口接受 IPv4 连接。
+   服务器将在 `http://{ip}:9321` 运行，默认token是`87654321`。Node 服务默认通过 `::` 同时监听 IPv6 和 IPv4；不支持 IPv6 绑定时会自动回退到 `0.0.0.0`。IPv6 地址访问格式为 `http://[IPv6地址]:9321`。若操作系统强制启用了 `IPV6_V6ONLY`，需调整系统网络策略后才能通过同一监听端口接受 IPv4 连接。
    如需修改端口，可设置环境变量 `DANMU_API_PORT`（例如 `DANMU_API_PORT=8080 npm start`）。
    HTTPS 反向代理应传递 `X-Forwarded-Proto`；无法传递时可设置 `DANMU_API_PUBLIC_PROTO=https`，用于生成正确的对外弹幕链接。
 
@@ -250,9 +216,9 @@ LogVar 弹幕 API 服务器
 
    > 默认离线测试用例位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
    > 跨模块的请求级用例放在 `tests/` 顶层，共享夹具在 `tests/helpers/`。
-   > `npm test` 使用串行执行，并显式选择 `tests/**/*.test.js` 及下游回归文件：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
+   > `npm test` 使用 `node --test --test-concurrency=1`：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
    > 因此测试文件必须串行执行，请勿去掉 `--test-concurrency=1`。
-   > 测试入口限制文件范围，避免把手动联网脚本纳入自动回归；下游保护位于 `danmu_api/downstream.test.js` 和 `danmu_api/search-reliability.test.js`。
+   > 该命令依赖 Node 默认的测试文件发现规则（Node 18 及以上均可用），不需要也不应改成 `--test <目录>` 形式。
    > `danmu_api/tests/manual/live-source-checks.js` 是依赖真实数据源的手工巡检用例，不会被自动发现、也不参与 `npm test`；
    > 手动执行：`node --test danmu_api/tests/manual/live-source-checks.js`（详见文件头说明）；
    > 其中写入真实平台环境变量 / 触发真实部署 / 写真实 Redis 的用例默认跳过，需要时加 `LIVE_SOURCE_WRITE_CHECKS=true`。
@@ -284,7 +250,7 @@ LogVar 弹幕 API 服务器
    > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能短时返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；实测同一出口、同一签名下结果会在完整数据（约 55KB）与空列表（117 bytes）之间波动，带根路径 `Referer` 时更容易被判为空，因此源内固定使用搜索页 `Referer` 和 Chrome 浏览器请求上下文，并对空结果按 1000ms、2500ms、5000ms、8000ms（约 16.5s）分级重试，单次请求超时 8s；恢复时日志会标注“空结果重试 N 次后恢复”，连续 5 次仍为空才结束，并记录关键词字数、非 ASCII 字数与响应字节数——关键词字数正常而响应只有 117 bytes 即可判定为上游按出口 IP 的软性降级，不是关键词编码问题。不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
    > HTTP 测试桥默认跟随重定向，`allow_redirects: false` 时保留原始 302 和 `Location`，供 NipaPlay 关联弹幕链接解析；策略按请求隔离。离线 JSC 检查使用本机临时 HTTP 服务验证重定向，不访问外部站点。诊断不采集登录/认证接口的 `upstreamCode`，其他接口仅记录数字或短状态枚举，避免输出登录响应中的长 `code` 数据。
    > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
-   > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm ci`、Forward 构建和 `npm test`（无需任何 secrets，
+   > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
    > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——
    > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
    > 全新 clone 里没有 `config/.env`（仅跟踪 `config/.env.example`），相关用例会自行临时生成并清理，无需手工准备。
@@ -301,18 +267,18 @@ LogVar 弹幕 API 服务器
 
 5. **测试 API**：
    使用 Postman 或 curl 测试：
-   - `GET http://{ip}:9321/your-generated-token`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/search/anime?keyword=生万物`
-   - `POST http://{ip}:9321/your-generated-token/api/v2/match`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/search/episodes?anime=生万物`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/bangumi/1`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/comment/1?format=json`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/comment/1?format=json&duration=true`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/comment?url=https://v.qq.com/x/cover/xxx.html&format=json`
-   - `GET http://{ip}:9321/your-generated-token/api/v2/extcomment?url=https://v.qq.com/x/cover/xxx.html&format=json`
-   - `POST http://{ip}:9321/your-generated-token/api/v2/segmentcomment?format=json` (请求体包含segment类JSON数据，示例 `{"type": "qq","segment_start":0,"segment_end":30000,"url":"https://dm.video.qq.com/barrage/segment/j0032ubhl9s/t/v1/0/30000"}` )
-   - `GET http://{ip}:9321/your-generated-token/api/logs`
-   > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
+   - `GET http://{ip}:9321/87654321`
+   - `GET http://{ip}:9321/87654321/api/v2/search/anime?keyword=生万物`
+   - `POST http://{ip}:9321/87654321/api/v2/match`
+   - `GET http://{ip}:9321/87654321/api/v2/search/episodes?anime=生万物`
+   - `GET http://{ip}:9321/87654321/api/v2/bangumi/1`
+   - `GET http://{ip}:9321/87654321/api/v2/comment/1?format=json`
+   - `GET http://{ip}:9321/87654321/api/v2/comment/1?format=json&duration=true`
+   - `GET http://{ip}:9321/87654321/api/v2/comment?url=https://v.qq.com/x/cover/xxx.html&format=json`
+   - `GET http://{ip}:9321/87654321/api/v2/extcomment?url=https://v.qq.com/x/cover/xxx.html&format=json`
+   - `POST http://{ip}:9321/87654321/api/v2/segmentcomment?format=json` (请求体包含segment类JSON数据，示例 `{"type": "qq","segment_start":0,"segment_end":30000,"url":"https://dm.video.qq.com/barrage/segment/j0032ubhl9s/t/v1/0/30000"}` )
+   - `GET http://{ip}:9321/87654321/api/logs`
+   > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
 
 ## Forward/Rex 真机调试
 
@@ -332,12 +298,12 @@ node danmu_api/server.js
 node build-forward-widget.js --debug
 ```
 
-在 Forward 中安装 `dist/logvar-danmu.debug.js`，将 `debugEndpoint` 配置为带 token 的电脑局域网地址，例如 `http://192.168.1.10:9321/your-generated-token`。不要填写 `127.0.0.1`，它在手机上指向手机自身。
+在 Forward 中安装 `dist/logvar-danmu.debug.js`，将 `debugEndpoint` 配置为带 token 的电脑局域网地址，例如 `http://192.168.1.10:9321/87654321`。不要填写 `127.0.0.1`，它在手机上指向手机自身。
 
 真机复现时，handler 开始/结束、参数、结果摘要、`info/warn/error`、直接 `console` 输出，以及所有 HTTP GET/POST 的 URL、状态、耗时和异常会实时显示在服务端终端。相同内容也会以 `[ForwardRemote]` 前缀写入 `/api/logs`：
 
 ```text
-GET http://127.0.0.1:9321/your-generated-token/api/logs
+GET http://127.0.0.1:9321/87654321/api/logs
 ```
 
 服务端不会保存 trace session，也不提供回放接口。正式 bundle 不包含日志回传代码；Cookie、token 和 API key 会在上传前脱敏。日志回传失败不会影响弹幕主流程。
@@ -357,7 +323,7 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 
 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Loon 中直接用此地址添加插件（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin`
 
-插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `tencent,iqiyi,youku,imgo,bilibili,migu` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>/admin`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
+插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `tencent,iqiyi,youku,imgo,bilibili,migu` 6 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>/admin`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
 
 使用方式：Loon 侧需开启 MITM（插件已声明 hostname `danmu.loon`）与脚本开关。本机播放器 API 地址填 `http://danmu.loon/<token>`（http 非 https，假域名无证书）。其他设备（局域网或 Tailscale）需先在 Loon 开启网络共享及共享里的 MITM 选项，设备把 HTTP 代理指向 iPhone 的局域网/Tailscale IP:7222 后访问同一地址；建议用 PAC 只把 `danmu.loon` 导向手机、其余直连，避免全部流量绕手机。手机需在线且 Loon 运行，锁屏久了脚本可能被系统回收、偶发几秒无响应。
 
@@ -386,9 +352,9 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 2. **运行容器**：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=your-generated-token danmu-api
+   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=87654321 danmu-api
    ```
-   - 使用`-e TOKEN=your-generated-token`设置`TOKEN`环境变量，覆盖Dockerfile中的默认值。
+   - 使用`-e TOKEN=87654321`设置`TOKEN`环境变量，覆盖Dockerfile中的默认值。
    - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d -p 9321:9321 --name danmu-api --env-file .env danmu-api`
 
    > 容器内服务默认启用 IPv4/IPv6 双栈监听。通过 IPv6 从宿主机访问时，Docker 守护进程及容器网络也需要启用 IPv6；否则仍可正常使用 IPv4。
@@ -402,7 +368,7 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 3. **测试 API**：
    使用 `http://{ip}:9321/{TOKEN}` 访问上述 API 接口。
-   > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
+   > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
 
 ## Docker 一键启动 【推荐】
 1. **拉取镜像**：
@@ -412,9 +378,9 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 2. **运行容器**：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=your-generated-token logvar/danmu-api:latest
+   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=87654321 logvar/danmu-api:latest
    ```
-   - 使用`-e TOKEN=your-generated-token`设置`TOKEN`环境变量。
+   - 使用`-e TOKEN=87654321`设置`TOKEN`环境变量。
    - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d -p 9321:9321 --name danmu-api --env-file .env logvar/danmu-api:latest`
 
    **热更新支持**：如需支持环境变量热更新（修改 `config/.env` 文件后无需重启容器），请使用 Volume 挂载：
@@ -456,7 +422,7 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 3. **测试 API**：
    使用 `http://{ip}:9321/{TOKEN}` 访问上述 API 接口。
-   > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
+   > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
 
 ### 一键安装脚本
 `bash <(curl -fsSL https://raw.githubusercontent.com/dukiii1928/danmu-install/refs/heads/main/install.sh)`
@@ -476,8 +442,8 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
   1. 转到你的项目设置。
   2. 在“Environment Variables”部分添加 `TOKEN` 变量，输入你的 API 令牌值。
   3. 保存更改并重新部署。
-- 示例请求：`https://{your_domain}.vercel.app/your-generated-token/api/v2/search/anime?keyword=子夜归`
-  > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`https://{your_domain}.vercel.app/api/v2/search/anime?keyword=子夜归`
+- 示例请求：`https://{your_domain}.vercel.app/87654321/api/v2/search/anime?keyword=子夜归`
+  > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{your_domain}.vercel.app/api/v2/search/anime?keyword=子夜归`
 
 ### 优化点
 - Settings > Functions > Advanced Setting > Function Region 切换为 新加坡/韩国/日本等，能提高访问速度，体验更优
@@ -496,7 +462,7 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 <a href="https://app.netlify.com/start/deploy?repository=https://github.com/huangxd-/danmu_api"><img src="https://www.netlify.com/img/deploy/button.svg"></a>
 
 > 默认访问domain：https://{你的部署项目名}.netlify.app
-> > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`https://{你的部署项目名}.netlify.app/api/v2/search/anime?keyword=子夜归`
+> > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{你的部署项目名}.netlify.app/api/v2/search/anime?keyword=子夜归`
 
 - **设置环境变量**：部署后，在 Netlify 仪表板中：
   1. 点击Project configuration。
@@ -519,7 +485,7 @@ EdgeOne Pages 已更名为 EdgeOne Makers，现有项目无需因品牌更名迁
 > 注意：部署时请在环境变量配置区域填写你的TOKEN值，该变量将用于API服务的身份验证相关功能
 > 
 > 示例请求：`https://{your_domain}/{TOKEN}/api/v2/search/anime?keyword=子夜归`确认是否部署成功
-> > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`https://{your_domain}.vercel.app/api/v2/search/anime?keyword=子夜归`
+> > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{your_domain}.vercel.app/api/v2/search/anime?keyword=子夜归`
 >
 > 部署的时候项目加速区域最好设置为"全球可用区（不含中国大陆）"，不然不绑定自定义域名貌似只能生成3小时的预览链接？[相关文档](https://edgeone.cloud.tencent.com/pages/document/175191784523485184)
 > 
@@ -544,8 +510,8 @@ EdgeOne Pages 已更名为 EdgeOne Makers，现有项目无需因品牌更名迁
   2. 转到“Settings” > “Variables”。
   3. 添加 `TOKEN` 环境变量，输入你的 API 令牌值。
   4. 保存并部署。
-- 示例请求：`https://{your_domain}.workers.dev/your-generated-token/api/v2/search/anime?keyword=子夜归`
-  > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`https://{your_domain}.workers.dev/api/v2/search/anime?keyword=子夜归`
+- 示例请求：`https://{your_domain}.workers.dev/87654321/api/v2/search/anime?keyword=子夜归`
+  > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{your_domain}.workers.dev/api/v2/search/anime?keyword=子夜归`
 
 ### ~~手动部署~~
 ~~创建一个worker，将`danmu_api/worker.js`里的代码直接拷贝到你创建的`worker.js`里，然后点击部署。~~
@@ -563,8 +529,8 @@ EdgeOne Pages 已更名为 EdgeOne Makers，现有项目无需因品牌更名迁
    - `DEPLOY_PLATFROM_PROJECT`: Space 名称
    - `DEPLOY_PLATFROM_TOKEN`: 具备目标 Space 写入权限的 User Access Token
 
-- 示例请求：`https://{account}-{space}.hf.space/your-generated-token/api/v2/search/anime?keyword=子夜归`
-  > 注意：沿用内置默认 TOKEN 时，可不带{TOKEN}请求，如`https://{account}-{space}.hf.space/api/v2/search/anime?keyword=子夜归`
+- 示例请求：`https://{account}-{space}.hf.space/87654321/api/v2/search/anime?keyword=子夜归`
+  > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{account}-{space}.hf.space/api/v2/search/anime?keyword=子夜归`
 
 ## API食用指南
 支持 forward/senplayer/hills/小幻/yamby/eplayerx/afusekt/uz影视/dscloud/lenna/danmaku-anywhere/omnibox/ChaiChaiEmbyTV/moontv/capyplayer/kerkerker/LinPlayer/peekpili/FengMi影视 等支持弹幕API的播放器。
@@ -572,7 +538,7 @@ EdgeOne Pages 已更名为 EdgeOne Makers，现有项目无需因品牌更名迁
 配合 dd-danmaku 扩展新增对 Emby Web 端弹幕的支持，具体使用方法参考 [PR #98](https://github.com/huangxd-/danmu_api/pull/98) 。
 
 以`senplayer`为例：
-1. 获取到部署之后的API地址，如 `http://192.168.1.7:9321/your-generated-token` ，将 `your-generated-token` 替换为实际配置的 `TOKEN`，沿用内置默认 TOKEN 时也可省略；API地址也可直接在UI界面上点击API端点直接复制
+1. 获取到部署之后的API地址，如 `http://192.168.1.7:9321/87654321` ，其中`87654321`是默认token（默认为87654321的情况下也可以不带token），如果有自定义环境变量TOKEN，请替换成相应的token；API地址也可直接在UI界面上点击API端点直接复制
 2. 将API地址填入自定义弹幕API，在`设置 - 弹幕设置 - 自定义弹幕API`
 3. 播放界面点击`弹幕按钮 - 搜索弹幕`，选择你的弹幕API，会根据标题进行搜索，等待一段时间，选择剧集就行。
 <img src="https://i.mji.rip/2025/09/14/1dae193008f23e507d3cc3733a92f0a1.jpeg" style="width:400px" />
@@ -619,7 +585,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 
 > 注意：
 >
-> ~~小幻在填写API的时候需要在API后面加上/api/v2，如http://192.168.1.7:9321/your-generated-token/api/v2~~
+> ~~小幻在填写API的时候需要在API后面加上/api/v2，如http://192.168.1.7:9321/87654321/api/v2~~
 > 
 > （已对小幻做兼容，`/api/v2`可加可不加都可以正确处理）
 > 
@@ -1026,7 +992,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 - 搜索结果缓存默认时间为 3 分钟，可通过环境变量 `SEARCH_CACHE_MINUTES` 调整（设置为 0 表示不缓存）。
 - 确保 `package.json` 中包含 `node-fetch` 依赖。
 - 一键部署需要将项目推送到公开的 Git 仓库（如 GitHub），并更新按钮中的仓库地址。
-- 运行 Docker 容器时，需通过 `-e TOKEN=your-generated-token` 传递 `TOKEN` 环境变量。
+- 运行 Docker 容器时，需通过 `-e TOKEN=87654321` 传递 `TOKEN` 环境变量。
 - cloudflare貌似被哔风控了。
 - cloudflare貌似有单次请求数量限制，会导致后半部分没有弹幕。
 - 如果想更换兜底第三方弹幕服务器，请添加环境变量`OTHER_SERVER`，示例`https://api.danmu.icu`。
@@ -1048,10 +1014,10 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 - 有任何问题，如部署/环境变量配置等，可通过deepwiki对本项目进行提问，链接入口：https://deepwiki.com/huangxd-/danmu_api ，其中项目内容一般每周刷新一次
 
 ### 部署完成后在播放器填写后弹幕未生效自主排查步骤
-以API示例 `http://192.168.1.7:9321/your-generated-token` 为例（沿用内置默认 TOKEN 时可省略令牌）
-1. 首先确认你的api部署成功 访问 `http://192.168.1.7:9321/your-generated-token` 有json输出
+以API示例 `http://192.168.1.7:9321/87654321` 为例（默认为87654321的情况下也可以不带token）
+1. 首先确认你的api部署成功 访问 `http://192.168.1.7:9321/87654321` 有json输出
 2. 检查你在播放器的填写是否正确，有无多余空格等
-3. 播放器请求后，查看 `http://192.168.1.7:9321/your-generated-token/api/logs` 日志，看请求是否有报错，比如有用户在自己软路由上搭建，但走了全局代理，导致人人等访问不了，请确保走直连
+3. 播放器请求后，查看 `http://192.168.1.7:9321/87654321/api/logs` 日志，看请求是否有报错，比如有用户在自己软路由上搭建，但走了全局代理，导致人人等访问不了，请确保走直连
 4. 如果你播放的影片片名不规范，很可能搜不到，请确保片名规范
 
 ### 关联项目
