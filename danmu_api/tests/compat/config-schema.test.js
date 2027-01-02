@@ -30,7 +30,7 @@ test('沿用旧的零值、字符串、数字上限和引擎回退语义', () =>
   [18000, 1000, 16, 1, 200, 0, 0]);
   assert.equal(values.vodRequestTimeout, '10000');
   assert.equal(values.assFontSize, '38');
-  assert.deepEqual([values.danAnyBackend, values.danAnyMode, values.danAnyExportEmbed], ['js', 'auto', 'none']);
+  assert.deepEqual([values.danAnyBackend, values.danAnyMode, values.danAnyExportEmbed], ['js', 'lite', 'none']);
   assert.throws(() => Envs.load({ SEARCH_TIMEOUT_MS: 'invalid' }), /SEARCH_TIMEOUT_MS/);
 });
 

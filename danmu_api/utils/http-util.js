@@ -3,7 +3,8 @@ import { log, observeProbeHttp } from './log-util.js'
 import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
-import { requestBudgetContext, throwIfRequestCancelled, waitForRequestDelay } from './request-budget-util.js';
+import { createRequestScope, privateRequestError, requestLogUrl } from '../compat/http-policy.js';
+import { throwIfRequestCancelled, waitForRequestDelay } from './request-budget-util.js';
 import { extractPageTitle } from './http-shared.js';
 import {
   isPublicHttpUrl,
@@ -43,32 +44,6 @@ export function runWithHttpCache(fn) {
 // =====================
 // 请求工具方法
 // =====================
-
-/**
- * 将外部中断信号链接到内部控制器，并返回内存清理函数
- * @param {AbortSignal} externalSignal 外部传入的信号
- * @param {AbortController} internalController 内部使用的控制器
- * @returns {Function} 监听器清理闭包
- */
-function linkSignal(externalSignal, internalController) {
-  if (!externalSignal) return () => { };
-
-  if (externalSignal.aborted) {
-    internalController.abort();
-    return () => { };
-  }
-
-  const abortHandler = () => {
-    internalController.abort();
-  };
-
-  externalSignal.addEventListener('abort', abortHandler, { once: true });
-
-  // 返回注销函数，供请求结束后的 finally 块调用，阻断内存泄漏链
-  return () => {
-    externalSignal.removeEventListener('abort', abortHandler);
-  };
-}
 
 const IS_NODE_RUNTIME = globalThis.__FORWARD_WIDGET__ !== true
   && typeof process !== 'undefined'
@@ -486,13 +461,7 @@ async function httpGetBody(url, options = {}) {
     }
 
     // 设置超时时间（默认5秒）
-    const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-    // 链接外部中断信号并获取清理函数
-    const cleanupSignal = linkSignal(options.signal, controller);
-    const cleanupBudget = linkSignal(requestBudgetContext.getStore()?.signal, controller);
+    const { controller, timeout, dispose } = createRequestScope(options, globals.vodRequestTimeout);
 
     try {
       // 公网目标统一校验并固定连接（含 DNS/IP）；禁止重定向时仍校验首个目标；内网/自建服务地址保持原行为
@@ -632,14 +601,11 @@ async function httpGetBody(url, options = {}) {
       };
 
     } catch (error) {
-      clearTimeout(timeoutId);
       lastError = error;
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
-      if (options.signal?.aborted || requestBudgetContext.getStore()?.signal.aborted) {
-        throw error;
-      }
+      throwIfRequestCancelled(options.signal);
 
       // 检查是否是超时错误
       if (error.name === 'AbortError') {
@@ -668,9 +634,7 @@ async function httpGetBody(url, options = {}) {
       }
     } finally {
       // 必须覆盖响应体读取，不能在仅收到响应头时清除超时计时器。
-      clearTimeout(timeoutId);
-      cleanupBudget();
-      cleanupSignal();
+      dispose();
     }
   }
 
@@ -687,12 +651,11 @@ export async function httpPost(url, body, options = {}) {
 
 async function httpPostBody(url, body, options = {}) {
   throwIfRequestCancelled(options.signal);
-  const logUrl = options.redactUrl === true
-    ? `${String(url).split('?')[0]}?[redacted]`
-    : url;
   // 从 options 中获取重试次数，默认为 0
   const maxRetries = parseInt(options.retries || '0', 10) || 0;
   const validStatusCodes = Array.isArray(options.validStatusCodes) ? options.validStatusCodes : [];
+  // 含凭据的请求不记录原始 URL、响应体或底层网络错误。
+  const logUrl = requestLogUrl(url, options);
   let lastError;
 
   // 执行请求，包含重试逻辑
@@ -714,17 +677,12 @@ async function httpPostBody(url, body, options = {}) {
     }
 
     // 设置超时时间（默认5秒）
-    const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-    // 链接外部中断信号并获取清理函数
-    const cleanupSignal = linkSignal(options.signal, controller);
-    const cleanupBudget = linkSignal(requestBudgetContext.getStore()?.signal, controller);
+    const { controller, timeout, dispose } = createRequestScope(options, globals.vodRequestTimeout);
 
     // 处理请求头、body 和其他参数
     const { headers = {}, params, allow_redirects = true } = options;
 
+    let responseStatus;
     try {
       // 公网目标统一校验并固定连接（含 DNS/IP，覆盖 POST 重定向与 307/308 body 保留）；禁止重定向时仍校验首个目标；内网/自建服务地址保持原行为
       const publicTarget = isPublicHttpUrl(url);
@@ -740,6 +698,7 @@ async function httpPostBody(url, body, options = {}) {
           redirect: allow_redirects ? 'follow' : 'manual',
         });
 
+      responseStatus = response.status;
       let parsedData;
       if (options.base64Data) {
         const bytes = new Uint8Array(await response.arrayBuffer());
@@ -759,7 +718,6 @@ async function httpPostBody(url, body, options = {}) {
       }
 
       throwIfRequestCancelled(options.signal);
-      clearTimeout(timeoutId);
 
       if (!response.ok && !validStatusCodes.includes(response.status)) {
         throw new Error(`HTTP error! status: ${response.status}`);
@@ -779,14 +737,14 @@ async function httpPostBody(url, body, options = {}) {
       };
 
     } catch (error) {
-      clearTimeout(timeoutId);
+      throwIfRequestCancelled(options.signal);
+      const safeError = privateRequestError(options, error, responseStatus);
+      if (safeError) {
+        lastError = safeError;
+        continue;
+      }
       lastError = error;
       const currentSource = sourceLogContext.getStore() || "system";
-
-      // 如果是外部信号导致的中断，停止重试并直接抛出
-      if (options.signal?.aborted || requestBudgetContext.getStore()?.signal.aborted) {
-        throw error;
-      }
 
       // 检查是否是超时错误
       if (error.name === 'AbortError') {
@@ -814,9 +772,7 @@ async function httpPostBody(url, body, options = {}) {
         continue;
       }
     } finally {
-      clearTimeout(timeoutId);
-      cleanupBudget();
-      cleanupSignal();
+      dispose();
     }
   }
 
@@ -964,14 +920,7 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
   const { headers = {}, sniffLimit } = options;
   // 默认限制为 32KB
   const SNIFF_LIMIT = parseInt(sniffLimit || '32768', 10) || 32768;
-  const timeout = parseInt(options.timeout || globals.vodRequestTimeout || '5000', 10) || 5000;
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-  // 链接外部中断信号并获取清理函数
-  const cleanupSignal = linkSignal(options.signal, controller);
-  const cleanupBudget = linkSignal(requestBudgetContext.getStore()?.signal, controller);
+  const { controller, dispose } = createRequestScope(options, globals.vodRequestTimeout);
 
   try {
     const currentSource = sourceLogContext.getStore() || "system";
@@ -998,7 +947,6 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
       const currentSource = sourceLogContext.getStore() || "system";
       log("warn", `[${currentSource}] [流式请求] 环境不支持流式读取,回退到普通请求`);
       const text = await response.text();
-      clearTimeout(timeoutId);
       if (checkCallback && !checkCallback(text.slice(0, SNIFF_LIMIT))) {
         log("info", `[${currentSource}] [流式请求] 检测到无效数据(回退模式),丢弃结果`);
         return null;
@@ -1049,7 +997,6 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
       chunks.push(value);
     }
 
-    clearTimeout(timeoutId);
 
     if (isAborted) return null; // 被中断,返回空
 
@@ -1067,7 +1014,6 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
 
   } catch (error) {
     const currentSource = sourceLogContext.getStore() || "system";
-    clearTimeout(timeoutId);
     if (!options.signal?.aborted) recordHttpFailure(error);
     if (error.name === 'AbortError') {
       return null;
@@ -1076,9 +1022,7 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
     return null;
   } finally {
     // 流式请求执行完毕或被熔断拦截，释放监听器内存引用
-    clearTimeout(timeoutId);
-    cleanupBudget();
-    cleanupSignal();
+    dispose();
   }
 }
 
