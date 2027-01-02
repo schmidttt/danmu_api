@@ -26,3 +26,16 @@ for (const [id, main, upstream] of history) {
 }
 console.log(report.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report.join('\n') + '\n');
+
+// Same upstream release, before and after extracting local policies. Never bless
+// the HTTP conflict: its resolution also required removing a second logUrl binding.
+const release = '17a3efefd20e353dd6706447753f3988ce47d5c7';
+const before = plan('.', 'b52ef4385cb77c58986cdbf0e97765f296521ff3', release);
+const after = plan('.', '86f1ea0b5f7e69c1c1605385b70ba108d11fb168', release);
+const resolved = plan('.', '26e6c42ac491273dc5a8fde4212553d050c5c15b', release);
+if (before.blocked.length !== 4 || after.blocked.join() !== 'danmu_api/utils/http-util.js' ||
+    after.state !== 'review' || resolved.state !== 'aligned') throw Error('Unexpected v1.23.1 integration decision');
+const line = '\n### v1.23.1 同一上游提交对照\n\n适配前需复核 ' + before.blocked.length +
+  ' 个文件，拆分后剩 ' + after.blocked.length + ' 个。HTTP 人工适配后确认上游已纳入。\n';
+console.log(line);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, line);

@@ -24,6 +24,15 @@ const reviewOnly = new Set([
   'danmu_api/utils/shumei-util.js',
 ]);
 const protectedPath = file => reviewOnly.has(file) || /^(?:scripts\/sync\/|danmu_api\/(?:tests\/)?compat\/|danmu_api\/(?:downstream|search-reliability)\.test\.js$)/.test(file);
+// Parse blobs on stdin. Never import untrusted files, loaders or package configuration.
+function validSyntax(file, source) {
+  const type = file.endsWith('.cjs') ? 'commonjs' : 'module';
+  const check = spawnSync(process.execPath, ['--input-type=' + type, '--check'], {
+    input: source, timeout: 10000, env: {}, stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  return check.status === 0 && !check.error;
+}
+
 const regular = line => line.startsWith('100644 blob ');
 
 function reconcile(run, dir, file, commits) {
@@ -47,7 +56,7 @@ export function plan(cwd, local, remote) {
   const bases = run(['merge-base', '--all', main, upstream]).trim().split('\n');
   if (bases.length !== 1) throw Error('Ambiguous merge base');
   const base = bases[0];
-  const result = { main, upstream, base, conflicts: [], preserved: [], adapted: [], blocked: [], changed: [] };
+  const result = { main, upstream, base, conflicts: [], preserved: [], adapted: [], blocked: [], invalid: [], changed: [] };
   if (base === upstream) return { ...result, state: 'aligned' };
 
   const diff = (a, b) => paths(run(['diff', '--no-renames', '--name-only', '-z', a, b, '--']));
@@ -83,6 +92,14 @@ export function plan(cwd, local, remote) {
     result.changed = diff(main, candidate);
     for (const path of result.changed) {
       if (owned(path) || protectedPath(path)) blocked.add(path);
+      if (blocked.has(path) || !/\.[cm]?js$/.test(path)) continue;
+      const entry = run(['ls-tree', candidate, '--', path]);
+      if (!entry) continue; // deletion
+      if (!/^100(?:644|755) blob /.test(entry) ||
+          !validSyntax(path, run(['show', candidate + ':' + path]))) {
+        result.invalid.push(path);
+        blocked.add(path);
+      }
     }
     result.blocked = [...blocked].sort();
     if (blocked.size) return { ...result, state: 'review', resolutionTree: candidate };

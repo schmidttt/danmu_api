@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -24,12 +25,12 @@ test('Rex live concurrency defaults to four and accepts only positive safe integ
 test('Rex live rejects invalid CLI concurrency before launching a build or harness', () => {
   const launcher = new URL('../../forward/rex-jsc-check.mjs', import.meta.url);
   for (const value of ['0', '-1', '1.5', 'wrong']) {
-    const result = spawnSync(process.execPath, [launcher.pathname, '--live', '--list', '--concurrency', value], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [fileURLToPath(launcher), '--live', '--list', '--concurrency', value], { encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /--concurrency must be a positive safe integer/);
     assert.doesNotMatch(result.stdout, /RUN:|PASS:|bundle created/);
   }
-  const missing = spawnSync(process.execPath, [launcher.pathname, '--live', '--concurrency'], { encoding: 'utf8' });
+  const missing = spawnSync(process.execPath, [fileURLToPath(launcher), '--live', '--concurrency'], { encoding: 'utf8' });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /incomplete option/);
 });
@@ -43,7 +44,7 @@ test('Rex live CLI lists dandan as skipped until both credentials are supplied w
     ['fixture-account', '   ', 'DANDANPLAY_PASSWORD'],
     ['fixture-account', 'fixture-password', null],
   ]) {
-    const result = spawnSync(process.execPath, [launcher.pathname, '--live', '--sources', 'dandan', '--list'], {
+    const result = spawnSync(process.execPath, [fileURLToPath(launcher), '--live', '--sources', 'dandan', '--list'], {
       encoding: 'utf8',
       env: { ...process.env, DANDANPLAY_ACCOUNT: account, DANDANPLAY_PASSWORD: password },
     });

@@ -19,6 +19,7 @@ env:
   UPSTREAM_REPO: huangxd-/danmu_api
   UPSTREAM_BRANCH: main
   SYNC_BRANCH_PREFIX: automation/upstream-
+  SYNC_AUTO_MERGE: ${{ vars.SYNC_AUTO_MERGE || 'docs' }}
 
 jobs:
   sync_with_upstream:
@@ -115,13 +116,22 @@ jobs:
           UPSTREAM_SHA: ${{ steps.updates.outputs.upstream_sha }}
         run: node scripts/sync/cli.mjs origin/main "$UPSTREAM_SHA" --prepare
 
+      - name: Retain review report without checking out candidate code
+        if: steps.merge.outputs.state == 'review'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-review-${{ steps.updates.outputs.upstream_short_sha }}
+          path: |
+            ${{ runner.temp }}/upstream-report.md
+            ${{ runner.temp }}/upstream-report.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Stop before pushing unresolved changes
         if: steps.merge.outputs.state == 'review'
         env:
           REMAINING: ${{ steps.merge.outputs.remaining }}
         run: |
-          echo "::error title=需要复核上游变更::还有 ${REMAINING} 个文件需要复核，详见摘要。未推送分支。"
-          exit 1
+          echo "::warning title=需要复核上游变更::还有 ${REMAINING} 个文件需要复核，详见摘要。未推送分支。"
 
       - name: Push new candidate without overwriting existing work
         if: steps.merge.outputs.state == 'draft'
@@ -173,7 +183,7 @@ jobs:
             echo "- [ ] Remove downstream implementations that upstream now supersedes."
             echo "- [ ] Confirm Node tests and Docker validation pass."
             echo "- [ ] Verify the Ready Vercel Preview and representative behavior."
-            echo "- [ ] Obtain explicit owner confirmation before merging to production."
+            echo "- [ ] Changes outside the automatic policy require owner confirmation."
           } > "${body_file}"
 
           pr_url="$(gh pr create \
@@ -261,8 +271,8 @@ jobs:
             echo "- Upstream commit: \`${UPSTREAM_SHA}\`"
             echo "- Node validation: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${TEST_RUN_ID}"
             echo "- Docker validation: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${DOCKER_RUN_ID}"
-            echo "- See the read-only release observation and verify representative playback before merging."
-            echo "- Production main was not changed."
+            echo "- Review the validation and deployment evidence below."
+            echo "- This proposal step does not modify main."
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Record existing proposal
@@ -289,7 +299,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Report unexpected workflow failure
-        if: failure() && steps.merge.outputs.state != 'review'
+        if: failure()
         continue-on-error: true
         run: |
           {
@@ -299,10 +309,12 @@ jobs:
             echo
             echo "No automatic merge into production main was performed."
           } >> "${GITHUB_STEP_SUMMARY}"
-          echo "::error title=Upstream sync workflow failed::Review the failed step. Production main was not changed."
+          echo "::error title=Upstream sync workflow failed::Review the failed step. This proposal step does not modify main."
 
   release_observation:
     name: Observe release readiness (no merge)
+    outputs:
+      eligible: ${{ steps.evidence.outputs.eligible }}
     needs: sync_with_upstream
     if: >-
       always() && !cancelled() && github.repository == 'schmidttt/danmu_api' &&
@@ -327,8 +339,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Evaluate immutable evidence and anonymous preview access
+        id: evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           MAIN_SHA: ${{ needs.sync_with_upstream.outputs.main_sha }}
           UPSTREAM_SHA: ${{ needs.sync_with_upstream.outputs.upstream_sha }}
           HEAD_SHA: ${{ needs.sync_with_upstream.outputs.head_sha }}
@@ -337,3 +351,80 @@ jobs:
           TEST_RUN_ID: ${{ needs.sync_with_upstream.outputs.test_run_id }}
           DOCKER_RUN_ID: ${{ needs.sync_with_upstream.outputs.docker_run_id }}
         run: node scripts/sync/observe.mjs
+
+  auto_merge:
+    name: Merge eligible validated updates
+    needs: [sync_with_upstream, release_observation]
+    if: >-
+      success() && github.repository == 'schmidttt/danmu_api' &&
+      github.ref == 'refs/heads/main' && github.sha == needs.sync_with_upstream.outputs.main_sha &&
+      needs.release_observation.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+      statuses: read
+      deployments: read
+      pull-requests: write
+    steps:
+      - name: Read the original main commit and candidate history
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync_with_upstream.outputs.main_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Revalidate PR, CI, both deployments and pinned commits before merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          MAIN_SHA: ${{ needs.sync_with_upstream.outputs.main_sha }}
+          UPSTREAM_SHA: ${{ needs.sync_with_upstream.outputs.upstream_sha }}
+          HEAD_SHA: ${{ needs.sync_with_upstream.outputs.head_sha }}
+          SYNC_BRANCH: ${{ needs.sync_with_upstream.outputs.sync_branch }}
+          PR_NUMBER: ${{ needs.sync_with_upstream.outputs.pr_number }}
+          TEST_RUN_ID: ${{ needs.sync_with_upstream.outputs.test_run_id }}
+          DOCKER_RUN_ID: ${{ needs.sync_with_upstream.outputs.docker_run_id }}
+        run: node scripts/sync/promote.mjs
+
+  verify_only:
+    name: Verify protected deployments without publishing
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'schmidttt/danmu_api' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (startsWith(github.ref, 'refs/heads/refactor/') || startsWith(github.ref, 'refs/heads/review/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Confirm preview and production versions and application authorization
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { verifyDeployment } from './scripts/sync/observe.mjs';
+          const main = execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+          for (const [env, sha] of [['Preview', process.env.GITHUB_SHA], ['Production', main]]) {
+            const check = await verifyDeployment(env, sha);
+            const result = check?.smoke ? 'passed' : 'failed';
+            console.log(env, sha.slice(0, 12), check?.id ?? 'unverified', check?.expectedVersion ?? 'unknown', result);
+            if (!check?.smoke) process.exitCode = 1;
+          }
+          JS

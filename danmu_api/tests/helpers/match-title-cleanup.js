@@ -1,3 +1,4 @@
+import { mockPublicDns } from './context.js';
 import { Globals } from '../../configs/globals.js';
 import { Envs } from '../../configs/envs.js';
 import TencentSource from '../../sources/tencent.js';
@@ -227,6 +228,7 @@ export function createTitleCleanupStateScenarios() {
 }
 
 export function createTitleCleanupRunner(context, api) {
+  mockPublicDns(context);
   const previousEnv = process.env;
   const previousGlobals = { ...Globals };
   const previousEnvs = { env: Envs.env, systemEnvBackup: Envs.systemEnvBackup, rawEnvValues: Envs.rawEnvValues };

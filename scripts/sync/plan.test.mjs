@@ -166,3 +166,43 @@ test('an unrelated change does not trigger compatibility hints or change the dra
   assert.equal(inspect().state, 'draft');
   assert.doesNotMatch(invoke('--inspect'), /兼容性核对建议/);
 });
+
+test('a clean text merge can still declare logUrl twice, and checking never executes candidate code', t => {
+  const file = 'danmu_api/utils/http-util.js';
+  const gap = "throw Error('never run');\n// a\n// b\n// c\n";
+  const { inspect, git, invoke, cwd } = fixture(t, { [file]: gap },
+    { [file]: "const logUrl = 'local';\n" + gap }, { [file]: gap + "const logUrl = 'remote';\n" });
+  const report = inspect();
+  assert.deepEqual(report.conflicts, []);
+  assert.deepEqual(report.invalid, [file]);
+  assert.equal(report.state, 'review');
+  invoke('--prepare', { GITHUB_OUTPUT: join(cwd, 'output'), GITHUB_STEP_SUMMARY: join(cwd, 'summary'), RUNNER_TEMP: cwd });
+  const record = JSON.parse(readFileSync(join(cwd, 'upstream-report.json'), 'utf8'));
+  assert.deepEqual(record.blocked, [file]);
+  assert.equal(record.main, git('rev-parse', 'main'));
+  assert.doesNotMatch(readFileSync(join(cwd, 'output'), 'utf8'), /head_sha/);
+});
+
+test('stage keeps both deleted publishers absent while leaving real code conflicts untouched', t => {
+  const upload = 'scripts/upload-plugins-gist.mjs';
+  const base = { [publisher]: 'old', [upload]: 'old', [api]: 'old' };
+  const { git, invoke } = fixture(t, base, { [publisher]: null, [upload]: null, [api]: 'ours' },
+    { [publisher]: 'changed', [upload]: 'changed', [api]: 'remote' });
+  git('switch', '-qc', 'review/fixture');
+  invoke('--stage');
+  assert.equal(git('diff', '--name-only', '--diff-filter=U'), api);
+  assert.equal(git('ls-files', publisher, upload), '');
+});
+
+test('source overlays accept only the unchanged upstream default and no other fork edits', async () => {
+  const { renderLoon, mergeLoonNote } = await import('./source-labels.mjs');
+  const base = ['插件参数：留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源 /admin'];
+  const fork = [base[0].replace('douban,360,renren,hanjutv` 4', 'tencent,iqiyi,youku,imgo,bilibili,migu` 6')];
+  assert.deepEqual(mergeLoonNote(base, fork, [base[0].replace('/admin', '/')]), [fork[0].replace('/admin', '/')]);
+  assert.equal(mergeLoonNote(base, [fork[0] + 'extra'], base), null);
+  assert.equal(mergeLoonNote(base, fork, [base[0].replace('douban', 'new')]), null);
+  const template = '#!desc=v1 留空=Docker 默认 2 源 a,b，管理 UI /\nsources = input,"",desc=留空=Docker默认2源(a,b)';
+  assert.match(renderLoon(template), /默认 6 源 tencent,iqiyi,youku,imgo,bilibili,migu，管理 UI \/\n.*默认6源/);
+  assert.throws(() => renderLoon(template + '\n' + template));
+  assert.throws(() => renderLoon('unknown'));
+});

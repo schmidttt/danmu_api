@@ -9,7 +9,7 @@ if (!main || !upstream || !['--inspect', '--prepare', '--stage'].includes(mode))
 }
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const report = plan('.', main, upstream);
-const { state, preserved, adapted, blocked, conflicts } = report;
+const { state, preserved, adapted, blocked, conflicts, invalid } = report;
 const labels = { aligned: '已对齐', draft: '可创建草稿', review: '需要人工复核' };
 const list = paths => paths.length ? paths.map(p => '- `' + p.replace(/[^\p{L}\p{N}._/ @()+-]/gu, '?') + '`').join('\n') : '无';
 const summary = [
@@ -17,9 +17,10 @@ const summary = [
   '主分支 `' + report.main + '`，公共基线 `' + report.base + '`，上游 `' + report.upstream + '`。',
   '', '涉及 ' + conflicts.length + ' 个冲突文件。生产分支保持不变。',
   '', '### 保留本仓库的自动化配置', '', list(preserved),
-  '', '### 按独立记录合并', '', list(adapted),
+  '', '### 按独立记录或模板合并', '', list(adapted),
   '', '### 未解决的冲突', '', list(blocked.filter(p => conflicts.includes(p))),
-  '', '### 无冲突但需核对的受保护路径', '', list(blocked.filter(p => !conflicts.includes(p))), '',
+  '', '### JavaScript 语法或文件类型异常', '', list(invalid),
+  '', '### 需核对的受保护路径', '', list(blocked.filter(p => !conflicts.includes(p) && !invalid.includes(p))), '',
   ...reviewHints([...report.changed, ...conflicts, ...blocked]),
 ];
 if (state === 'review') {
@@ -33,6 +34,10 @@ if (mode === '--prepare') {
   const { GITHUB_STEP_SUMMARY, GITHUB_OUTPUT, RUNNER_TEMP } = process.env;
   appendFileSync(GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
   writeFileSync(RUNNER_TEMP + '/upstream-report.md', summary.join('\n'));
+  writeFileSync(RUNNER_TEMP + '/upstream-report.json', JSON.stringify({
+    schema: 1, state, main: report.main, upstream: report.upstream, base: report.base,
+    conflicts, preserved, adapted, invalid, blocked, changed: report.changed,
+  }, null, 2) + '\n');
   const output = ['state=' + state, 'remaining=' + blocked.length];
   if (state === 'draft') {
     const sha = git('commit-tree', report.tree, '-p', report.main, '-p', report.upstream,
@@ -57,6 +62,10 @@ if (mode === '--stage') {
   }
   const changed = new Set(git('diff', '--cached', '--name-only', '--no-renames', '-z', report.main).split('\0'));
   const files = [...preserved, ...adapted].filter(p => !blocked.includes(p) && (pending.includes(p) || changed.has(p)));
-  if (files.length) git('--literal-pathspecs', 'restore', '--source=' + report.resolutionTree, '--staged', '--worktree', '--', ...files);
+  // restore refuses unmerged paths absent from the target tree (modify/delete).
+  const removed = files.filter(p => pending.includes(p) && !git('--literal-pathspecs', 'ls-tree', report.resolutionTree, '--', p));
+  const kept = files.filter(p => !removed.includes(p));
+  if (removed.length) git('--literal-pathspecs', 'rm', '--', ...removed);
+  if (kept.length) git('--literal-pathspecs', 'restore', '--source=' + report.resolutionTree, '--staged', '--worktree', '--', ...kept);
   console.log('已应用 ' + files.length + ' 个文件的处理结果。请检查全部待复核文件和 git status。');
 }
